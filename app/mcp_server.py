@@ -377,8 +377,14 @@ def build_mcp_server(
                 collection.owned_printings(conn, row["oracle_id"]) if row["oracle_id"] else []
             )
             out["price_history_30d"] = [
-                {"day": p["day"], "usd": p["usd"], "usd_foil": p["usd_foil"]}
-                for p in card_price_history(conn, row["id"], 30)
+                {
+                    "day": p["day"],
+                    "aud": p.get("aud"),
+                    "usd": p["usd"],
+                    "usd_foil": p["usd_foil"],
+                    "aud_foil": p.get("aud_foil"),
+                }
+                for p in card_price_history(conn, row["id"], 30, rates)
             ]
             out["printings_count"] = conn.execute(
                 "SELECT COUNT(*) FROM cards WHERE oracle_id = ? AND paper = 1", (row["oracle_id"],)

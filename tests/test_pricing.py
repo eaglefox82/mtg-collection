@@ -17,6 +17,30 @@ def test_snapshot_only_owned_or_decked(conn, rates):
     assert hist[0]["day"] == "2026-10-09" and hist[0]["usd"] is not None
 
 
+def test_price_history_converts_to_aud_at_the_rate_of_the_day(conn, rates):
+    """The chart is drawn in AUD: each point uses the USD→AUD rate in effect on its day."""
+    from app.pricing.fx import store_rates
+
+    bolt = card_id(conn, "Lightning Bolt", "m10")
+    conn.execute(
+        "INSERT INTO price_snapshots (card_id, day, usd) VALUES (?, '2026-10-07', '2.00')", (bolt,)
+    )
+    conn.execute(
+        "INSERT INTO price_snapshots (card_id, day, usd) VALUES (?, '2026-10-11', '2.00')", (bolt,)
+    )
+    conn.commit()
+    store_rates(conn, "2026-10-10", {"USD": 1.7, "EUR": 1.8}, "test")
+
+    history = snapshots.card_price_history(conn, bolt, 30, rates)
+    by_day = {p["day"]: p for p in history}
+    assert by_day["2026-10-07"]["aud"] == 3.0  # no rate yet that day: current rate 1.5
+    assert by_day["2026-10-11"]["aud"] == 3.4  # the 1.7 rate stored on 2026-10-10 applies
+    assert by_day["2026-10-11"]["usd"] == "2.00"
+
+    plain = snapshots.card_price_history(conn, bolt, 30)
+    assert "aud" not in plain[0]
+
+
 def test_rollup_and_totals(conn, rates):
     bolt = card_id(conn, "Lightning Bolt", "m10")
     collection.add(conn, card_id=bolt, quantity=2)
