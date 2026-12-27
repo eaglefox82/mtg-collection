@@ -201,7 +201,6 @@ export default function ScanPage() {
               </div>` : null}
               <div class="row" style="gap:10px">
                 <span class="num" style="font-size:17px;font-weight:600">${fmt.aud(price.aud)}</span>
-                <span class="muted small">${fmt.usd(price.usd)}</span>
               </div>
             </div>
           </div>

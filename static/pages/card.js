@@ -66,7 +66,7 @@ export default function CardPage({ route }) {
   const c = card.data;
   const img = back && c.image_back_normal ? c.image_back_normal : (c.image_normal || c.image_small);
   const legal = Object.entries(c.legalities || {}).filter(([, v]) => v === "legal" || v === "restricted").map(([k]) => k);
-  const points = (history.data ? history.data.items : []).map((p) => ({ day: p.day, value: p.usd ? Number(p.usd) : null }));
+  const points = (history.data ? history.data.items : []).map((p) => ({ day: p.day, value: p.aud === null || p.aud === undefined ? null : Number(p.aud) }));
   const refresh = () => { owned.reload(); card.reload(); printings.reload(); };
   const mine = owned.data || [];
   const ownedTotal = mine.reduce((n, e) => n + e.quantity, 0);
@@ -87,9 +87,9 @@ export default function CardPage({ route }) {
           <div class="row wrap" style="gap:6px;margin-top:6px"><${SetBadge} card=${c} /><span class="muted small">${c.set_name} · ${fmt.date(c.released_at)}</span><span class="chip">${c.rarity}</span>${c.promo ? html`<span class="chip">promo</span>` : null}${c.lang !== "en" ? html`<span class="chip">${c.lang}</span>` : null}</div>
         </div>
         <div class="stats">
-          <div class="card stat"><div class="k">Non-foil</div><div class="v">${fmt.aud(c.prices.aud)}</div><div class="small muted">${fmt.usd(c.prices.usd)}${c.prices.eur ? ` · €${c.prices.eur}` : ""}</div></div>
-          ${c.finishes.includes("foil") ? html`<div class="card stat"><div class="k">Foil</div><div class="v">${fmt.aud(c.prices.aud_foil)}</div><div class="small muted">${fmt.usd(c.prices.usd_foil)}</div></div>` : null}
-          ${c.finishes.includes("etched") ? html`<div class="card stat"><div class="k">Etched</div><div class="v">${fmt.aud(c.prices.aud_etched)}</div><div class="small muted">${fmt.usd(c.prices.usd_etched)}</div></div>` : null}
+          <div class="card stat"><div class="k">Non-foil</div><div class="v">${fmt.aud(c.prices.aud)}</div><div class="small muted">AUD · Scryfall daily</div></div>
+          ${c.finishes.includes("foil") ? html`<div class="card stat"><div class="k">Foil</div><div class="v">${fmt.aud(c.prices.aud_foil)}</div><div class="small muted">AUD · Scryfall daily</div></div>` : null}
+          ${c.finishes.includes("etched") ? html`<div class="card stat"><div class="k">Etched</div><div class="v">${fmt.aud(c.prices.aud_etched)}</div><div class="small muted">AUD · Scryfall daily</div></div>` : null}
           <div class="card stat"><div class="k">You own</div><div class="v">${c.owned_quantity}</div><div class="small muted">${ownedTotal ? `${mine.length} row${mine.length === 1 ? "" : "s"}, any printing` : "across all printings"}</div></div>
           <div class="card stat"><div class="k">In decks</div><div class="v">${c.availability ? c.availability.used : 0}</div><div class="small muted">${c.availability && c.availability.used_in.length ? c.availability.used_in.map((d) => d.name).join(", ") : "not in a deck"}</div></div>
         </div>
@@ -109,7 +109,7 @@ export default function CardPage({ route }) {
     <div class="section">
       <div class="section-head"><h2>Price history</h2><${Seg} options=${[[30, "30d"], [90, "90d"], [365, "1y"]]} value=${days} onChange=${setDays} /></div>
       <div class="card pad"><${Sparkline} points=${points} />
-        ${points.length ? html`<div class="row between small muted"><span>${points[0].day}</span><span>USD non-foil, daily</span><span>${points[points.length - 1].day}</span></div>` : null}
+        ${points.length ? html`<div class="row between small muted"><span>${points[0].day}</span><span>AUD non-foil, daily</span><span>${points[points.length - 1].day}</span></div>` : null}
         <div class="small muted">History is recorded daily for cards you own or have in a deck.</div>
       </div>
     </div>

@@ -53,7 +53,7 @@ export default function CollectionPage({ route }) {
 
   return html`<div>
     ${totals ? html`<div class="stats" style="margin-bottom:12px">
-      <div class="card stat"><div class="k">Collection value</div><div class="v">${fmt.aud(totals.aud)}</div><div class="small muted">${fmt.usd(totals.usd)} · ${totals.priced_entries}/${totals.entries} rows priced</div></div>
+      <div class="card stat"><div class="k">Collection value</div><div class="v">${fmt.aud(totals.aud)}</div><div class="small muted">${totals.priced_entries}/${totals.entries} rows priced</div></div>
       <div class="card stat"><div class="k">Cards</div><div class="v">${fmt.n(totals.cards)}</div><div class="small muted">${fmt.n(totals.copies)} copies</div></div>
       ${summary.data.by_finish ? html`<div class="card stat"><div class="k">Foils</div><div class="v">${fmt.n((summary.data.by_finish.find((x) => x.k === "foil") || { copies: 0 }).copies + (summary.data.by_finish.find((x) => x.k === "etched") || { copies: 0 }).copies)}</div><div class="small muted">copies</div></div>` : null}
     </div>` : null}

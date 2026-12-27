@@ -78,7 +78,7 @@ def get_card(
     view["owned_printings"] = (
         collection.owned_printings(conn, row["oracle_id"]) if row["oracle_id"] else []
     )
-    view["price_history"] = card_price_history(conn, card_id, 30)
+    view["price_history"] = card_price_history(conn, card_id, 30, rates)
     view["availability"] = availability_for_oracle(conn, row["oracle_id"])
     return view
 
@@ -103,10 +103,15 @@ def printings(
 
 
 @router.get("/cards/{card_id}/prices")
-def prices(card_id: str, days: int = 90, conn: sqlite3.Connection = Depends(get_conn)):
+def prices(
+    card_id: str,
+    days: int = 90,
+    conn: sqlite3.Connection = Depends(get_conn),
+    rates: Rates = Depends(get_rates),
+):
     if catalogue.get_card(conn, card_id) is None:
         raise HTTPException(status_code=404, detail="No such card")
-    return {"items": card_price_history(conn, card_id, days)}
+    return {"items": card_price_history(conn, card_id, days, rates)}
 
 
 @router.get("/sets")
