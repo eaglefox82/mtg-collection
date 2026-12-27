@@ -70,8 +70,12 @@ def _deck_or_404(
 
 
 @router.get("/decks")
-def list_decks(include_archived: bool = False, conn: sqlite3.Connection = Depends(get_conn)):
-    return {"items": decks.list_all(conn, include_archived=include_archived)}
+def list_decks(
+    include_archived: bool = False,
+    conn: sqlite3.Connection = Depends(get_conn),
+    rates: Rates = Depends(get_rates),
+):
+    return {"items": decks.list_all(conn, rates, include_archived=include_archived)}
 
 
 @router.post("/decks", status_code=201)

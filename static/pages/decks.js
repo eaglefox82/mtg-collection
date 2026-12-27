@@ -14,9 +14,16 @@ export default function DecksPage() {
   };
   const ack = async (oracleId) => { try { await api.post(`/api/v1/decks/conflicts/${oracleId}/ack`); conflicts.reload(); } catch (e) { toast(e.message, "danger"); } };
   const items = (showArchived && archived.data ? archived.data.items : (decks.data ? decks.data.items : []));
+  const active = decks.data ? decks.data.items : [];
+  const priced = active.filter((d) => d.value && d.value.aud !== null);
+  const totalValue = priced.reduce((n, d) => n + d.value.aud, 0);
   const conflictItems = conflicts.data ? conflicts.data.items : [];
   return html`<div class="stack">
     <div class="row between"><h1>Decks</h1><button class="btn primary" onClick=${() => setShowNew(true)}>${icons.plus()} New deck</button></div>
+    ${priced.length ? html`<div class="stats">
+      <div class="card stat"><div class="k">Value of your decks</div><div class="v">${fmt.aud(totalValue)}</div><div class="small muted">${priced.length} active deck${priced.length === 1 ? "" : "s"}</div></div>
+      <div class="card stat"><div class="k">Average per deck</div><div class="v">${fmt.aud(totalValue / priced.length)}</div><div class="small muted">non-foil prices</div></div>
+    </div>` : null}
     ${conflictItems.length ? html`<div class="banner">${icons.warn()}<div style="flex:1">
       <strong>${conflictItems.length} card${conflictItems.length === 1 ? " is" : "s are"} used by more decks than you own copies of.</strong>
       <div class="list" style="margin-top:6px">${conflictItems.map((c) => html`<div class="item" style="grid-template-columns:1fr auto;min-height:40px;padding:6px 0;border-top:1px solid color-mix(in srgb, var(--warn) 25%, transparent)">
@@ -29,7 +36,7 @@ export default function DecksPage() {
     ${decks.data && !items.length ? html`<div class="card"><${Empty}>No decks yet. Create one, or ask your assistant through MCP to build one from what you own.</${Empty}></div>` : null}
     ${items.length ? html`<div class="card list">${items.map((d) => html`<a class="item" key=${d.id} href="#/decks/${d.id}" style="grid-template-columns:1fr auto">
       <div><div class="title">${d.name}${d.archived ? html` <span class="chip">archived</span>` : null}</div><div class="sub"><span>${d.format_name}</span><span>·</span><span>${d.cards} cards</span><span>·</span><span>updated ${fmt.date(d.updated_at)}</span></div></div>
-      <div class="meta"><div class="v ${d.owned_percent < 100 ? "" : ""}" style=${d.owned_percent < 100 ? "color:var(--warn)" : "color:var(--ok)"}>${fmt.pct(d.owned_percent)}</div><div>owned</div></div>
+      <div class="meta"><div class="v">${d.value ? fmt.aud(d.value.aud) : "—"}</div><div style=${d.owned_percent < 100 ? "color:var(--warn)" : "color:var(--ok)"}>${fmt.pct(d.owned_percent)} owned</div></div>
     </a>`)}</div>` : null}
     <label class="row small muted" style="gap:8px"><input type="checkbox" checked=${showArchived} onChange=${(e) => setShowArchived(e.target.checked)} /> Show archived decks</label>
 

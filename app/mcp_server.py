@@ -420,10 +420,11 @@ def build_mcp_server(
 
     @server.tool(annotations=READ)
     async def list_decks(include_archived: bool = False) -> dict[str, Any]:
-        """Every saved deck with its format, card count and the share of cards owned."""
+        """Every saved deck with its format, card count, share of cards owned and value (USD
+        and AUD, non-foil, for the printings in the deck)."""
 
         def go(conn: sqlite3.Connection, rates: Rates) -> dict[str, Any]:
-            return {"items": decks.list_all(conn, include_archived=include_archived)}
+            return {"items": decks.list_all(conn, rates, include_archived=include_archived)}
 
         return await run(go)
 

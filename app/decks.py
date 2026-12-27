@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from typing import Any
@@ -190,14 +191,6 @@ def get(
     for c in cards:
         by_role[c["role"]].append(c)
     counts = {role: sum(c["quantity"] for c in by_role[role]) for role in ROLES}
-    value_aud = sum(
-        (c["prices"].get("aud") or 0.0) * c["quantity"] for c in cards if c["role"] in COUNTED_ROLES
-    )
-    value_usd = sum(
-        float(c["prices"].get("usd") or 0.0) * c["quantity"]
-        for c in cards
-        if c["role"] in COUNTED_ROLES
-    )
     out = {
         **dict(row),
         "archived": bool(row["archived"]),
@@ -207,10 +200,9 @@ def get(
         "cards": by_role,
         "counts": counts,
         "total": counts["main"] + counts["commander"],
-        "value": {
-            "usd": round(value_usd, 2),
-            "aud": round(value_aud, 2) if rates.usd_aud or rates.eur_aud else None,
-        },
+        "value": _value(
+            [(c["prices"], c["quantity"]) for c in cards if c["role"] in COUNTED_ROLES], rates
+        ),
     }
     if with_validation:
         out["validation"] = rules.validate(
@@ -219,7 +211,44 @@ def get(
     return out
 
 
-def list_all(conn: sqlite3.Connection, *, include_archived: bool = False) -> list[dict[str, Any]]:
+def _value(cards: list[tuple[dict[str, Any], int]], rates: Rates) -> dict[str, Any]:
+    """Non-foil value of ``(prices, quantity)`` pairs, for the printings in the deck.
+
+    ``unpriced`` counts copies left out of the AUD total because they have no price."""
+    usd = aud = 0.0
+    unpriced = 0
+    for prices, quantity in cards:
+        usd += float(prices.get("usd") or 0.0) * quantity
+        each = rates.aud(prices.get("usd"), prices.get("eur"))
+        if each is None:
+            unpriced += quantity
+        else:
+            aud += each * quantity
+    return {
+        "usd": round(usd, 2),
+        "aud": round(aud, 2) if rates.usd_aud or rates.eur_aud else None,
+        "unpriced": unpriced,
+    }
+
+
+def _values(conn: sqlite3.Connection, rates: Rates) -> dict[int, dict[str, Any]]:
+    """The value of every deck that has cards, by deck id, from one query."""
+    marks = ", ".join("?" * len(COUNTED_ROLES))
+    by_deck: dict[int, list[tuple[dict[str, Any], int]]] = {}
+    for r in conn.execute(
+        "SELECT dc.deck_id, dc.quantity, c.prices FROM deck_cards dc "
+        f"CROSS JOIN cards c ON c.id = dc.card_id WHERE dc.role IN ({marks})",
+        COUNTED_ROLES,
+    ):
+        prices = json.loads(r["prices"] or "{}")
+        by_deck.setdefault(r["deck_id"], []).append((prices, r["quantity"]))
+    return {deck_id: _value(cards, rates) for deck_id, cards in by_deck.items()}
+
+
+def list_all(
+    conn: sqlite3.Connection, rates: Rates | None = None, *, include_archived: bool = False
+) -> list[dict[str, Any]]:
+    """Every deck. With ``rates``, each one also carries its ``value``."""
     rows = conn.execute(
         "SELECT d.*, "
         "(SELECT COALESCE(SUM(quantity), 0) FROM deck_cards WHERE deck_id = d.id "
@@ -228,6 +257,7 @@ def list_all(conn: sqlite3.Connection, *, include_archived: bool = False) -> lis
         + ("" if include_archived else "WHERE d.archived = 0 ")
         + "ORDER BY d.updated_at DESC"
     ).fetchall()
+    values = _values(conn, rates) if rates else {}
     out = []
     for r in rows:
         d = dict(r)
@@ -236,6 +266,8 @@ def list_all(conn: sqlite3.Connection, *, include_archived: bool = False) -> lis
             rules.FORMATS[d["format"]].name if d["format"] in rules.FORMATS else d["format"]
         )
         d["owned_percent"] = _owned_percent(conn, d["id"])
+        if rates:
+            d["value"] = values.get(d["id"]) or _value([], rates)
         out.append(d)
     return out
 
