@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app import catalogue, collection
 from app.api.deps import get_conn, get_rates, get_user, paging
+from app.availability import for_oracle as availability_for_oracle
 from app.pricing.fx import Rates
 from app.pricing.snapshots import card_price_history
 
@@ -78,6 +79,7 @@ def get_card(
         collection.owned_printings(conn, row["oracle_id"]) if row["oracle_id"] else []
     )
     view["price_history"] = card_price_history(conn, card_id, 30)
+    view["availability"] = availability_for_oracle(conn, row["oracle_id"])
     return view
 
 

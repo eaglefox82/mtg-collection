@@ -91,6 +91,7 @@ export default function CardPage({ route }) {
           ${c.finishes.includes("foil") ? html`<div class="card stat"><div class="k">Foil</div><div class="v">${fmt.aud(c.prices.aud_foil)}</div><div class="small muted">${fmt.usd(c.prices.usd_foil)}</div></div>` : null}
           ${c.finishes.includes("etched") ? html`<div class="card stat"><div class="k">Etched</div><div class="v">${fmt.aud(c.prices.aud_etched)}</div><div class="small muted">${fmt.usd(c.prices.usd_etched)}</div></div>` : null}
           <div class="card stat"><div class="k">You own</div><div class="v">${c.owned_quantity}</div><div class="small muted">${ownedTotal ? `${mine.length} row${mine.length === 1 ? "" : "s"}, any printing` : "across all printings"}</div></div>
+          <div class="card stat"><div class="k">In decks</div><div class="v">${c.availability ? c.availability.used : 0}</div><div class="small muted">${c.availability && c.availability.used_in.length ? c.availability.used_in.map((d) => d.name).join(", ") : "not in a deck"}</div></div>
         </div>
         <div class="row wrap"><button class="btn primary" onClick=${() => setShowAdd(c)}>${icons.plus()} Add this printing</button></div>
         ${c.oracle_text ? html`<div class="card pad"><div class="oracle">${c.oracle_text}</div>${c.power ? html`<div class="muted small" style="margin-top:6px">${c.power}/${c.toughness}</div>` : null}${c.loyalty ? html`<div class="muted small" style="margin-top:6px">Loyalty ${c.loyalty}</div>` : null}</div>` : null}
@@ -112,6 +113,12 @@ export default function CardPage({ route }) {
         <div class="small muted">History is recorded daily for cards you own or have in a deck.</div>
       </div>
     </div>
+
+    ${c.availability && c.availability.used_in.length ? html`<div class="section">
+      <div class="section-head"><h2>In decks</h2><span class="small muted">${c.availability.used} of ${c.availability.owned} used${c.availability.loose ? ` · ${c.availability.loose} loose` : ""}</span></div>
+      <div class="card list">${c.availability.used_in.map((d) => html`<a key=${d.deck_id} class="item" href="#/decks/${d.deck_id}" style="grid-template-columns:1fr auto"><div class="title">${d.name}</div><div class="meta"><div class="v">${d.quantity}×</div></div></a>`)}</div>
+      ${c.availability.loose ? html`<div class="small muted" style="margin-top:6px">${c.availability.loose} loose cop${c.availability.loose === 1 ? "y" : "ies"} not in a deck.</div>` : null}
+    </div>` : null}
 
     <div class="section">
       <div class="section-head"><h2>Printings</h2><span class="small muted">${printings.data ? printings.data.total : ""}</span></div>

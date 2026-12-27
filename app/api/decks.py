@@ -49,6 +49,7 @@ class SuggestRequest(BaseModel):
     theme: str | None = None
     format: str = "commander"
     exclude_deck_id: int | None = None
+    include_used: bool = False
     limit: int = Field(40, ge=1, le=200)
 
 
@@ -128,6 +129,7 @@ def suggest_cards(
         theme=body.theme,
         format_key=body.format,
         exclude_deck_id=body.exclude_deck_id,
+        include_used=body.include_used,
         limit=body.limit,
     )
 

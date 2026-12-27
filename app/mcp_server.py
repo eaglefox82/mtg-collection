@@ -25,6 +25,9 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app import catalogue, collection, db, decks, rules, suggest
 from app.auth import ACCESS_COOKIE, ACCESS_HEADER, AccessError, AccessVerifier, Identity
+from app.availability import AVAILABILITY_FILTERS
+from app.availability import for_oracle as availability_for_oracle
+from app.availability import usage as availability_usage
 from app.config import Settings
 from app.pricing import fx
 from app.pricing.fx import Rates
@@ -40,6 +43,10 @@ INSTRUCTIONS = """This server exposes one person's paper Magic: The Gathering co
   conversion at the stored exchange rate. They refresh once a day.
 - Decks are saved in the same database and appear in the web app immediately. Ownership
   matches on the card, not the printing: any owned printing satisfies a deck slot.
+- used_quantity, loose_quantity and used_in (the decks using it) are live per card. Used
+  counts copies in all non-archived decks in commander, companion, main and sideboard;
+  maybeboards do not count. availability filters search_collection to loose or used cards,
+  and suggestions only offer loose copies unless include_used is set.
 - validate_deck is rule-based (deck size, copy limits, commander and colour identity,
   format legality from Scryfall). Check rulings yourself for unusual cards.
 - suggest_from_collection is a heuristic ranking (colour identity, EDHREC rank, theme
@@ -230,6 +237,7 @@ def build_mcp_server(
         tag: str | None = None,
         min_cmc: float | None = None,
         max_cmc: float | None = None,
+        availability: str | None = None,
         sort: str = "name",
         limit: int = 50,
         offset: int = 0,
@@ -240,11 +248,15 @@ def build_mcp_server(
         color_identity keeps cards whose identity fits within those colours (for a commander
         deck). format keeps cards legal in that format (commander, modern, pauper...). sort is
         one of name, value, edhrec, added, released, cmc. offset is rounded down to a multiple
-        of limit.
+        of limit. availability is any (default), loose (owned copies not in an active deck) or
+        used (copies in an active deck); a card with both matches both. used_quantity,
+        loose_quantity and used_in (deck names) are per card, shared by every printing.
         """
 
         def go(conn: sqlite3.Connection, rates: Rates) -> dict[str, Any]:
             per_page, page = _page(limit, offset)
+            if availability and availability not in AVAILABILITY_FILTERS:
+                raise ToolError(f"availability must be one of {', '.join(AVAILABILITY_FILTERS)}")
             rows, total = collection.list_entries(
                 conn,
                 q=query,
@@ -255,19 +267,24 @@ def build_mcp_server(
                 rarity=rarity,
                 legal_in=format,
                 tag=tag,
+                availability=availability,
                 cmc_min=min_cmc,
                 cmc_max=max_cmc,
                 sort=sort,
                 page=page,
                 per_page=per_page,
             )
+            usage = availability_usage(conn, [r["oracle_id"] for r in rows])
             items = []
             for r in rows:
-                e = collection.entry_view(r, rates)
+                e = collection.entry_view(r, rates, usage.get(r["oracle_id"]))
                 items.append(
                     {
                         **mcp_card({**e["card"], "owned_quantity": None}),
                         "owned_quantity": e["quantity"],
+                        "used_quantity": e["used_quantity"],
+                        "loose_quantity": e["loose_quantity"],
+                        "used_in": e["used_in"],
                         "finish": e["finish"],
                         "condition": e["condition"],
                         "language": e["language"],
@@ -338,7 +355,8 @@ def build_mcp_server(
     ) -> dict[str, Any]:
         """One card in full: rules text, every owned printing with finish and condition, and
         30 days of price history. Give a card_id, a name (misspellings tolerated), or set_code
-        plus collector_number.
+        plus collector_number. availability gives owned, used, loose and used_in for the card
+        (per card, shared by every printing).
         """
 
         def go(conn: sqlite3.Connection, rates: Rates) -> dict[str, Any]:
@@ -365,6 +383,7 @@ def build_mcp_server(
             out["printings_count"] = conn.execute(
                 "SELECT COUNT(*) FROM cards WHERE oracle_id = ? AND paper = 1", (row["oracle_id"],)
             ).fetchone()[0]
+            out["availability"] = availability_for_oracle(conn, row["oracle_id"])
             return out
 
         return await run(go)
@@ -569,12 +588,14 @@ def build_mcp_server(
         theme: str | None = None,
         format: str = "commander",
         exclude_deck_id: int | None = None,
+        include_used: bool = False,
         limit: int = 40,  # noqa: A002
     ) -> dict[str, Any]:
         """Owned cards that fit a commander (id or name) or a colour identity, ranked by theme
         words, overlap with the commander's text, EDHREC rank and role (ramp, draw, removal,
         wipes, counters). Heuristic, not a quality judgement. exclude_deck_id skips cards already
-        in that deck.
+        in that deck. Only loose copies are offered: cards already in another active deck are
+        left out unless include_used is true.
         """
 
         def go(conn: sqlite3.Connection, rates: Rates) -> dict[str, Any]:
@@ -595,6 +616,7 @@ def build_mcp_server(
                 theme=theme,
                 format_key=format,
                 exclude_deck_id=exclude_deck_id,
+                include_used=include_used,
                 limit=max(1, min(int(limit), 200)),
             )
 

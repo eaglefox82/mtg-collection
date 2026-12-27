@@ -9,6 +9,8 @@ from pydantic import BaseModel, Field
 from app import collection
 from app.api.deps import get_conn, get_rates, get_user, paging
 from app.auth import Identity
+from app.availability import AVAILABILITY_FILTERS
+from app.availability import usage as availability_usage
 from app.importers import csv as csv_import
 from app.pricing.fx import Rates
 from app.pricing.snapshots import value_history
@@ -48,6 +50,7 @@ def list_entries(
     language: str | None = None,
     tag: str | None = None,
     format: str | None = None,  # noqa: A002
+    availability: str | None = None,
     cmc_min: float | None = None,
     cmc_max: float | None = None,
     sort: str = "name",
@@ -57,6 +60,11 @@ def list_entries(
     _: Identity = Depends(get_user),
 ):
     page, per_page = pages
+    if availability and availability not in AVAILABILITY_FILTERS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"availability must be one of {', '.join(AVAILABILITY_FILTERS)}",
+        )
     rows, total = collection.list_entries(
         conn,
         q=q,
@@ -70,14 +78,16 @@ def list_entries(
         language=language,
         tag=tag,
         legal_in=format,
+        availability=availability,
         cmc_min=cmc_min,
         cmc_max=cmc_max,
         sort=sort,
         page=page,
         per_page=per_page,
     )
+    usage = availability_usage(conn, [r["oracle_id"] for r in rows])
     return {
-        "items": [collection.entry_view(r, rates) for r in rows],
+        "items": [collection.entry_view(r, rates, usage.get(r["oracle_id"])) for r in rows],
         "total": total,
         "page": page,
         "per_page": per_page,
@@ -95,7 +105,9 @@ def add_entry(
         row = collection.add(conn, source="manual", added_by=user.label, **body.model_dump())
     except collection.CollectionError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return collection.entry_view(row, rates)
+    return collection.entry_view(
+        row, rates, availability_usage(conn, [row["oracle_id"]]).get(row["oracle_id"])
+    )
 
 
 @router.get("/collection/summary")
@@ -167,7 +179,9 @@ def get_entry(
     row = collection.get_entry(conn, entry_id)
     if row is None:
         raise HTTPException(status_code=404, detail="No such entry")
-    return collection.entry_view(row, rates)
+    return collection.entry_view(
+        row, rates, availability_usage(conn, [row["oracle_id"]]).get(row["oracle_id"])
+    )
 
 
 @router.patch("/collection/{entry_id}")
@@ -186,7 +200,9 @@ def patch_entry(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if row is None:
         return {"deleted": True}
-    return collection.entry_view(row, rates)
+    return collection.entry_view(
+        row, rates, availability_usage(conn, [row["oracle_id"]]).get(row["oracle_id"])
+    )
 
 
 @router.delete("/collection/{entry_id}")

@@ -13,7 +13,7 @@ export default function DeckPage({ route }) {
   const [showEdit, setShowEdit] = useState(false);
   const [text, setText] = useState("");
   const [edit, setEdit] = useState(null);
-  const [suggest, setSuggest] = useState({ theme: "", loading: false, data: null });
+  const [suggest, setSuggest] = useState({ theme: "", includeUsed: false, loading: false, data: null });
   const d = deck.data;
   useEffect(() => { if (d && !edit) setEdit({ name: d.name, format: d.format, description: d.description || "" }); }, [d && d.id]);
 
@@ -46,7 +46,7 @@ export default function DeckPage({ route }) {
     setSuggest((s) => ({ ...s, loading: true }));
     try {
       const commander = d.cards.commander[0];
-      const body = { format: d.format, theme: suggest.theme || null, exclude_deck_id: Number(id), limit: 40 };
+      const body = { format: d.format, theme: suggest.theme || null, exclude_deck_id: Number(id), include_used: !!suggest.includeUsed, limit: 40 };
       if (commander) body.commander_id = commander.id; else body.color_identity = [...new Set(Object.values(d.cards).flat().flatMap((c) => c.color_identity.split("")))].join("") || "WUBRG";
       const data = await api.post("/api/v1/decks/suggest", body);
       setSuggest((s) => ({ ...s, loading: false, data }));
@@ -122,8 +122,9 @@ export default function DeckPage({ route }) {
     <${Sheet} open=${showSuggest} onClose=${() => setShowSuggest(false)} title="Suggestions from your collection">
       <div class="stack">
         <div class="row"><input class="input" placeholder="Theme, e.g. tokens, proliferate, draw" value=${suggest.theme} onInput=${(e) => setSuggest({ ...suggest, theme: e.target.value })} onKeyDown=${(e) => e.key === "Enter" && runSuggest()} /><button class="btn" onClick=${runSuggest}>${icons.refresh()}</button></div>
+        <div class="row between"><span class="small muted">Loose cards only — nothing already sleeved in another deck.</span><button class="btn sm ${suggest.includeUsed ? "primary" : "ghost"}" onClick=${() => { setSuggest((s) => ({ ...s, includeUsed: !s.includeUsed })); setTimeout(runSuggest, 0); }}>${suggest.includeUsed ? "Including used" : "Include used"}</button></div>
         ${suggest.loading ? html`<div class="row" style="justify-content:center"><${Spinner} /></div>` : null}
-        ${suggest.data ? html`<div class="small muted">${suggest.data.considered} owned cards fit ${suggest.data.color_identity || "colourless"}; these are not in this deck yet.</div>
+        ${suggest.data ? html`<div class="small muted">${suggest.data.considered} ${suggest.includeUsed ? "owned cards" : "loose cards"} fit ${suggest.data.color_identity || "colourless"}; these are not in this deck yet.</div>
           <div class="list">${suggest.data.candidates.map((s) => html`<div class="item" style="grid-template-columns:36px 1fr auto;min-height:48px" key=${s.card.id}>
             <${CardImage} card=${s.card} class="thumb" style="width:36px;height:50px" />
             <div><div class="title">${s.card.name} <span class="chip">${s.category}</span></div><div class="sub">${s.why}</div></div>
