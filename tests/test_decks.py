@@ -108,3 +108,26 @@ def test_list_all_owned_percent(conn):
     assert decks.list_all(conn)[0]["owned_percent"] == 0.0
     collection.add(conn, card_id=card_id(conn, "Forest"), quantity=2)
     assert decks.list_all(conn)[0]["owned_percent"] == 50.0
+
+
+def test_list_all_value(conn, rates):
+    deck_id = decks.create(conn, name="v", format_key="commander")
+    empty_id = decks.create(conn, name="empty", format_key="commander")
+    sol, forest = card_id(conn, "Sol Ring"), card_id(conn, "Forest")
+    bolt = card_id(conn, "Lightning Bolt", "m10")
+    decks.set_cards(
+        conn,
+        deck_id,
+        [
+            {"card_id": sol, "quantity": 1, "role": "commander"},
+            {"card_id": forest, "quantity": 4},
+            {"card_id": bolt, "quantity": 1, "role": "maybeboard"},
+        ],
+    )
+    listed = {d["id"]: d["value"] for d in decks.list_all(conn, rates)}
+    # Sol Ring 2.03 and four Forests at 0.20; the maybeboard is left out.
+    aud = rates.aud("2.03", None) + 4 * rates.aud("0.20", None)
+    assert listed[deck_id] == {"usd": 2.83, "aud": round(aud, 2), "unpriced": 0}
+    assert listed[deck_id] == decks.get(conn, deck_id, rates)["value"]
+    assert listed[empty_id] == {"usd": 0.0, "aud": 0.0, "unpriced": 0}
+    assert "value" not in decks.list_all(conn)[0]

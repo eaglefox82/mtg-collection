@@ -95,6 +95,7 @@ def test_deck_flow(client, conn):
         and r.json()["counts"]["main"] == 100
     )
     assert client.get("/api/v1/decks").json()["items"][0]["name"] == "Atraxa"
+    assert client.get("/api/v1/decks").json()["items"][0]["value"]["aud"] > 0
     r = client.post("/api/v1/decks/suggest", json={"commander_id": atraxa})
     assert r.status_code == 200 and r.json()["color_identity"] == "WUBG"
     assert (

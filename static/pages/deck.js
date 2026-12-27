@@ -68,10 +68,11 @@ export default function DeckPage({ route }) {
     </div>
     <div>
       <h1>${d.name}${d.archived ? html` <span class="chip">archived</span>` : null}</h1>
-      <div class="row wrap small muted" style="gap:8px;margin-top:4px"><span>${d.format_name}</span><span>·</span><span>${d.total} cards</span><span>·</span><span>${fmt.aud(d.value.aud)}</span>${d.description ? html`<span>·</span><span>${d.description}</span>` : null}</div>
+      <div class="row wrap small muted" style="gap:8px;margin-top:4px"><span>${d.format_name}</span><span>·</span><span>${d.total} cards</span>${d.description ? html`<span>·</span><span>${d.description}</span>` : null}</div>
     </div>
     <div class="stats">
       <div class="card stat"><div class="k">Legality</div><div class="v" style=${v.legal ? "color:var(--ok)" : "color:var(--danger)"}>${v.legal ? "Legal" : `${v.problems.length} problem${v.problems.length === 1 ? "" : "s"}`}</div></div>
+      <div class="card stat"><div class="k">Value</div><div class="v">${fmt.aud(d.value.aud)}</div><div class="small muted">non-foil${d.value.unpriced ? ` · ${d.value.unpriced} without a price` : ""}</div></div>
       <div class="card stat"><div class="k">Owned</div><div class="v">${fmt.pct(v.ownership.percent)}</div><div class="small muted">${v.ownership.missing} missing${v.missing_value && Number(v.missing_value.usd) ? ` · ${fmt.aud(Number(v.missing_value.aud))} to buy` : ""}</div></div>
       <div class="card stat"><div class="k">Main</div><div class="v">${d.counts.main}</div><div class="small muted">${d.counts.commander ? `${d.counts.commander} commander` : ""}${d.counts.sideboard ? ` · ${d.counts.sideboard} side` : ""}</div></div>
     </div>

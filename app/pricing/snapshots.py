@@ -104,9 +104,41 @@ def value_history(conn: sqlite3.Connection, days: int = 365) -> list[dict]:
     return [dict(r) for r in reversed(rows)]
 
 
-def card_price_history(conn: sqlite3.Connection, card_id: str, days: int = 90) -> list[dict]:
+def card_price_history(
+    conn: sqlite3.Connection, card_id: str, days: int = 90, rates: Rates | None = None
+) -> list[dict]:
+    """Daily snapshots, oldest first. With ``rates``, each point also carries ``aud``,
+    ``aud_foil`` and ``aud_etched``, converted at the USD→AUD rate in effect on that day."""
     rows = conn.execute(
         "SELECT * FROM price_snapshots WHERE card_id = ? ORDER BY day DESC LIMIT ?",
         (card_id, max(1, days)),
     ).fetchall()
-    return [dict(r) for r in reversed(rows)]
+    points = [dict(r) for r in reversed(rows)]
+    if rates is None or not points:
+        return points
+    series = conn.execute(
+        "SELECT day, rate FROM fx_rates WHERE base = 'USD' AND quote = 'AUD' ORDER BY day"
+    ).fetchall()
+    fallback = rates.usd_aud
+
+    def rate_on(day: str) -> float | None:
+        effective: float | None = None
+        for row in series:
+            if row["day"] <= day:
+                effective = row["rate"]
+            else:
+                break
+        return effective if effective is not None else fallback
+
+    for point in points:
+        rate = rate_on(point["day"])
+        if rate is None:
+            continue
+        for key, out_key in (
+            ("usd", "aud"),
+            ("usd_foil", "aud_foil"),
+            ("usd_etched", "aud_etched"),
+        ):
+            value = point.get(key)
+            point[out_key] = None if value in (None, "") else round(float(value) * rate, 2)
+    return points

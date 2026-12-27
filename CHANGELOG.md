@@ -4,6 +4,9 @@ All notable changes to this project are recorded here. Dates are DD/MM/YYYY.
 
 ## Unreleased
 
+- Deck values in AUD: a total and average on the decks page, a value per deck, and a value
+  tile on each deck. MCP `list_decks` returns them too.
+- Prices and price history show in AUD.
 - Cards show as used (with the deck names) or loose, with a filter, and suggestions offer
   loose copies only by default.
 - Fix: the minus button on a deck failed with an error for every card.

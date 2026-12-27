@@ -377,8 +377,14 @@ def build_mcp_server(
                 collection.owned_printings(conn, row["oracle_id"]) if row["oracle_id"] else []
             )
             out["price_history_30d"] = [
-                {"day": p["day"], "usd": p["usd"], "usd_foil": p["usd_foil"]}
-                for p in card_price_history(conn, row["id"], 30)
+                {
+                    "day": p["day"],
+                    "aud": p.get("aud"),
+                    "usd": p["usd"],
+                    "usd_foil": p["usd_foil"],
+                    "aud_foil": p.get("aud_foil"),
+                }
+                for p in card_price_history(conn, row["id"], 30, rates)
             ]
             out["printings_count"] = conn.execute(
                 "SELECT COUNT(*) FROM cards WHERE oracle_id = ? AND paper = 1", (row["oracle_id"],)
@@ -414,10 +420,11 @@ def build_mcp_server(
 
     @server.tool(annotations=READ)
     async def list_decks(include_archived: bool = False) -> dict[str, Any]:
-        """Every saved deck with its format, card count and the share of cards owned."""
+        """Every saved deck with its format, card count, share of cards owned and value (USD
+        and AUD, non-foil, for the printings in the deck)."""
 
         def go(conn: sqlite3.Connection, rates: Rates) -> dict[str, Any]:
-            return {"items": decks.list_all(conn, include_archived=include_archived)}
+            return {"items": decks.list_all(conn, rates, include_archived=include_archived)}
 
         return await run(go)
 
