@@ -9,6 +9,7 @@ import sqlite3
 from typing import Any
 
 from app import db
+from app.availability import filter_clause as availability_clause
 from app.catalogue import CONDITIONS, FINISHES, _like_contains, card_view, fts_query
 from app.pricing.fx import Rates
 from app.pricing.snapshots import EUR_FOR_FINISH, USD_FOR_FINISH
@@ -44,10 +45,14 @@ def _tags_of(row: dict[str, Any]) -> list[str]:
     return sorted(row["tag_list"].split(TAG_SEP)) if row.get("tag_list") else []
 
 
-def entry_view(row: sqlite3.Row, rates: Rates) -> dict[str, Any]:
+def entry_view(
+    row: sqlite3.Row, rates: Rates, usage: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """One owned row. ``usage`` is the card-level availability slot (see app.availability)."""
     r = dict(row)
     card = card_view({**r, "id": r["card_id"]}, rates)
     card.pop("owned_quantity", None)
+    slot = usage or {}
     usd, eur = _finish_prices(json.loads(r.get("prices") or "{}"), r["finish"])
     unit_aud = rates.aud(usd, eur)
     return {
@@ -57,6 +62,10 @@ def entry_view(row: sqlite3.Row, rates: Rates) -> dict[str, Any]:
         "condition": r["condition"],
         "language": r["language"],
         "quantity": r["quantity"],
+        "owned_quantity": int(slot.get("owned", 0)) if usage is not None else None,
+        "used_quantity": int(slot.get("used", 0)),
+        "loose_quantity": int(slot.get("loose", 0)),
+        "used_in": list(slot.get("used_in") or []),
         "notes": r.get("notes"),
         "tags": _tags_of(r),
         "source": r.get("source"),
@@ -234,6 +243,7 @@ def list_entries(
     language: str | None = None,
     tag: str | None = None,
     legal_in: str | None = None,
+    availability: str | None = None,
     cmc_min: float | None = None,
     cmc_max: float | None = None,
     sort: str = "name",
@@ -279,6 +289,12 @@ def list_entries(
     if legal_in:
         where.append("instr(c.legal_formats, ?) > 0")
         params.append(f" {legal_in} ")
+    try:
+        clause = availability_clause(availability)
+    except ValueError as exc:
+        raise CollectionError(str(exc)) from exc
+    if clause:
+        where.append(clause)
     if cmc_min is not None:
         where.append("c.cmc >= ?")
         params.append(cmc_min)

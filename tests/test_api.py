@@ -136,3 +136,34 @@ def test_sync_endpoint_rejects_double_run(client, monkeypatch):
     runner.current = "all"
     assert client.post("/api/v1/sync/run", json={"kind": "fx"}).status_code == 409
     runner.current = None
+
+
+def test_deck_card_quantity_can_be_reduced(client, conn):
+    sol = card_id(conn, "Sol Ring")
+    created = client.post("/api/v1/decks", json={"name": "Minus", "format": "commander"})
+    deck_id = created.json()["id"]
+
+    def put(quantity: int, mode: str):
+        return client.put(
+            f"/api/v1/decks/{deck_id}/cards",
+            json={"cards": [{"card_id": sol, "quantity": quantity, "role": "main"}], "mode": mode},
+        )
+
+    assert put(2, "add").json()["counts"]["main"] == 2
+
+    one_fewer = put(-1, "add")
+    assert one_fewer.status_code == 200
+    assert one_fewer.json()["counts"]["main"] == 1
+
+    # A total cannot be negative, and a refused request changes nothing.
+    assert put(-1, "set").status_code == 422
+    assert client.get(f"/api/v1/decks/{deck_id}").json()["counts"]["main"] == 1
+
+    # Taking the last copy removes the card.
+    last = put(-1, "add")
+    assert last.status_code == 200
+    assert last.json()["counts"]["main"] == 0
+    assert last.json()["cards"]["main"] == []
+
+    # Reducing a card that is not in the deck is harmless.
+    assert put(-1, "add").json()["counts"]["main"] == 0

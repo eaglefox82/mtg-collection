@@ -6,7 +6,7 @@ const TYPES = ["Creature", "Instant", "Sorcery", "Artifact", "Enchantment", "Pla
 
 export default function CollectionPage({ route }) {
   const initial = route.query || {};
-  const [filters, setFilters] = useState({ q: initial.q || "", set: initial.set || "", identity: initial.identity || "", type: initial.type || "", rarity: initial.rarity || "", finish: "", condition: "", tag: initial.tag || "", format: "" });
+  const [filters, setFilters] = useState({ q: initial.q || "", set: initial.set || "", identity: initial.identity || "", type: initial.type || "", rarity: initial.rarity || "", finish: "", condition: "", tag: initial.tag || "", format: "", availability: initial.availability || "" });
   const [sort, setSort] = useState(initial.sort || prefs.get("collectionSort", "name"));
   const [view, setView] = useState(prefs.get("collectionView", "list"));
   const [page, setPage] = useState(1);
@@ -14,6 +14,7 @@ export default function CollectionPage({ route }) {
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [showFilters, setShowFilters] = useState(false);
+  const [usedInfo, setUsedInfo] = useState(null);
   const summary = useAsync(() => api.get("/api/v1/collection/summary", { group_by: "finish" }), []);
   const sets = useAsync(() => api.get("/api/v1/sets"), []);
   const tags = useAsync(() => api.get("/api/v1/tags"), []);
@@ -33,6 +34,21 @@ export default function CollectionPage({ route }) {
 
   const activeFilters = Object.entries(filters).filter(([k, v]) => k !== "q" && v).length;
   const set = (k, v) => setFilters((f) => ({ ...f, [k]: v }));
+  const decksOf = (e) => (e.used_in || []).map((d) => d.name);
+  const availLabel = (e) => {
+    const used = e.used_quantity || 0;
+    const loose = e.loose_quantity || 0;
+    if (!used) return loose ? "Loose" : null;
+    if (!loose) return `Used: ${decksOf(e).join(", ")}`;
+    return `${loose} loose, ${used} used`;
+  };
+  const availChip = (e) => {
+    const label = availLabel(e);
+    if (!label) return null;
+    const decks = decksOf(e);
+    return html`<button type="button" class="chip ${e.used_quantity ? "accent" : "ok"}" title=${decks.length ? `In ${decks.join(", ")}` : "Not in any active deck"}
+      onClick=${(ev) => { ev.preventDefault(); ev.stopPropagation(); if (decks.length) setUsedInfo(e); }}>${label}</button>`;
+  };
   const totals = summary.data && summary.data.totals;
 
   return html`<div>
@@ -53,12 +69,12 @@ export default function CollectionPage({ route }) {
         <${CardImage} card=${e.card} class="thumb" />
         <div>
           <div class="title">${e.card.name}</div>
-          <div class="sub"><${SetBadge} card=${e.card} /><span>${e.card.set_name}</span><span class="chip">${e.condition}</span><${FinishChip} finish=${e.finish} />${e.language !== "en" ? html`<span class="chip">${e.language}</span>` : null}${e.tags.map((t) => html`<span class="chip accent">${t}</span>`)}</div>
+          <div class="sub"><${SetBadge} card=${e.card} /><span>${e.card.set_name}</span><span class="chip">${e.condition}</span><${FinishChip} finish=${e.finish} />${availChip(e)}${e.language !== "en" ? html`<span class="chip">${e.language}</span>` : null}${e.tags.map((t) => html`<span class="chip accent">${t}</span>`)}</div>
         </div>
         <div class="meta"><div class="v">${e.quantity} ×</div><div>${fmt.aud(e.unit_price.aud)}</div></div>
       </a>`)}
     </div>` : html`<div class="cardgrid">
-      ${items.map((e) => html`<a key=${e.id} href="#/cards/${e.card.id}"><${CardImage} card=${e.card} size="normal" /><span class="qty">${e.quantity}</span><div class="cap">${e.card.name}</div></a>`)}
+      ${items.map((e) => html`<a key=${e.id} href="#/cards/${e.card.id}"><${CardImage} card=${e.card} size="normal" /><span class="qty">${e.quantity}</span><div class="cap">${e.card.name}${e.used_quantity ? html`<div class="small muted">${e.used_quantity} in ${decksOf(e).length} deck${decksOf(e).length === 1 ? "" : "s"}</div>` : null}</div></a>`)}
     </div>`}
     <div class="pager">
       ${loading ? html`<${Spinner} />` : (items.length < total ? html`<button class="btn" onClick=${() => setPage((p) => p + 1)}>Show more (${fmt.n(total - items.length)} left)</button>` : (items.length ? html`<span class="small muted">${fmt.n(total)} rows</span>` : null))}
@@ -73,6 +89,7 @@ export default function CollectionPage({ route }) {
           <div><label class="field">Finish</label><select class="input" value=${filters.finish} onChange=${(e) => set("finish", e.target.value)}><option value="">Any</option><option value="nonfoil">Non-foil</option><option value="foil">Foil</option><option value="etched">Etched</option></select></div>
           <div><label class="field">Condition</label><select class="input" value=${filters.condition} onChange=${(e) => set("condition", e.target.value)}><option value="">Any</option>${CONDITIONS.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select></div>
           <div><label class="field">Tag</label><select class="input" value=${filters.tag} onChange=${(e) => set("tag", e.target.value)}><option value="">Any</option>${(tags.data ? tags.data.items : []).map((t) => html`<option value=${t.name}>${t.name} (${t.entries})</option>`)}</select></div>
+          <div><label class="field">Availability</label><select class="input" value=${filters.availability} onChange=${(e) => set("availability", e.target.value)}><option value="">Any</option><option value="loose">Loose (not in a deck)</option><option value="used">Used (in a deck)</option></select></div>
           <div><label class="field">Legal in</label><select class="input" value=${filters.format} onChange=${(e) => set("format", e.target.value)}><option value="">Any format</option>${["standard", "pioneer", "modern", "legacy", "vintage", "pauper", "commander"].map((f) => html`<option value=${f}>${f}</option>`)}</select></div>
         </div>
         <div>
@@ -81,8 +98,16 @@ export default function CollectionPage({ route }) {
             <button type="button" class="btn sm ghost" onClick=${() => set("identity", "")}>${filters.identity ? "clear" : "any"}</button></div>
           <div class="small muted" style="margin-top:4px">Select the colours a deck can use; colourless cards always match.</div>
         </div>
-        <div class="row between"><button class="btn ghost" onClick=${() => setFilters({ q: filters.q, set: "", identity: "", type: "", rarity: "", finish: "", condition: "", tag: "", format: "" })}>Reset</button><button class="btn primary" onClick=${() => setShowFilters(false)}>Done</button></div>
+        <div class="row between"><button class="btn ghost" onClick=${() => setFilters({ q: filters.q, set: "", identity: "", type: "", rarity: "", finish: "", condition: "", tag: "", format: "", availability: "" })}>Reset</button><button class="btn primary" onClick=${() => setShowFilters(false)}>Done</button></div>
       </div>
+    </${Sheet}>
+
+    <${Sheet} open=${!!usedInfo} onClose=${() => setUsedInfo(null)} title=${usedInfo ? usedInfo.card.name : "Used in decks"}>
+      ${usedInfo ? html`<div class="stack">
+        <div class="small muted">${usedInfo.used_quantity} of ${usedInfo.owned_quantity} cop${usedInfo.owned_quantity === 1 ? "y" : "ies"} in ${usedInfo.used_in.length} deck${usedInfo.used_in.length === 1 ? "" : "s"}:</div>
+        <div class="card list">${usedInfo.used_in.map((d) => html`<a key=${d.deck_id} class="item" href="#/decks/${d.deck_id}" style="grid-template-columns:1fr auto"><div class="title">${d.name}</div><div class="meta"><div class="v">${d.quantity}×</div></div></a>`)}</div>
+        ${usedInfo.loose_quantity ? html`<div class="small muted">${usedInfo.loose_quantity} loose cop${usedInfo.loose_quantity === 1 ? "y" : "ies"} not in a deck.</div>` : null}
+      </div>` : null}
     </${Sheet}>
   </div>`;
 }

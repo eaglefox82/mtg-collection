@@ -6,7 +6,7 @@ import re
 import sqlite3
 from typing import Any
 
-from app import catalogue
+from app import availability, catalogue
 from app.pricing.fx import Rates
 
 CATEGORIES: list[tuple[str, re.Pattern[str]]] = [
@@ -115,8 +115,14 @@ def suggest(
     theme: str | None = None,
     format_key: str = "commander",
     exclude_deck_id: int | None = None,
+    include_used: bool = False,
     limit: int = 40,
 ) -> dict[str, Any]:
+    """Rank owned cards for a deck.
+
+    Only loose copies are offered by default: a card already sleeved in an active deck is not
+    a suggestion, it is a conflict. ``include_used=True`` widens it to everything owned.
+    """
     commander = catalogue.get_card(conn, commander_id) if commander_id else None
     identity = (commander["color_identity"] if commander else (color_identity or "")).upper()
     identity = "".join(ch for ch in "WUBRG" if ch in identity)
@@ -134,8 +140,11 @@ def suggest(
             "CROSS JOIN cards c2 ON c2.id = dc.card_id WHERE dc.deck_id = ?)"
         )
         params.append(exclude_deck_id)
+    if not include_used:
+        where.append(availability.filter_clause("loose"))
     rows = conn.execute(
-        "SELECT c.*, s.name AS set_name, SUM(e.quantity) AS owned_quantity FROM collection_entries e "
+        "SELECT c.*, s.name AS set_name, SUM(e.quantity) AS owned_quantity, "
+        f"{availability.USED_SQL} AS used_quantity FROM collection_entries e "
         "CROSS JOIN cards c ON c.id = e.card_id JOIN sets s ON s.code = c.set_code "
         f"WHERE {' AND '.join(where)} GROUP BY c.oracle_id",
         params,
@@ -151,6 +160,8 @@ def suggest(
     for r in rows:
         card = catalogue.card_view(r, rates)
         card["owned_quantity"] = r["owned_quantity"]
+        card["used_quantity"] = r["used_quantity"]
+        card["loose_quantity"] = max(0, r["owned_quantity"] - r["used_quantity"])
         text = f"{card['name']} {card['type_line'] or ''} {card['oracle_text'] or ''} {' '.join(card['keywords'])}"
         tokens = _tokens(text)
         reasons: list[str] = []
@@ -215,6 +226,8 @@ def _trim(card: dict[str, Any]) -> dict[str, Any]:
         "oracle_text",
         "edhrec_rank",
         "owned_quantity",
+        "used_quantity",
+        "loose_quantity",
         "image_small",
     )
     out = {k: card.get(k) for k in keep}
