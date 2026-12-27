@@ -4,7 +4,7 @@ import sqlite3
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app import decks, rules, suggest
 from app.api.deps import get_conn, get_rates, get_user
@@ -29,13 +29,20 @@ class DeckUpdate(BaseModel):
 
 class DeckCardItem(BaseModel):
     card_id: str
-    quantity: int = Field(1, ge=0, le=999)
+    quantity: int = Field(1, ge=-999, le=999)  # negative only in mode 'add', see DeckCards
     role: str = "main"
 
 
 class DeckCards(BaseModel):
     cards: list[DeckCardItem]
     mode: str = "set"  # set or add
+
+    @model_validator(mode="after")
+    def _negative_only_when_adding(self) -> DeckCards:
+        """'add' takes a change (the minus button sends -1); any other mode takes a total."""
+        if self.mode != "add" and any(c.quantity < 0 for c in self.cards):
+            raise ValueError("quantity can only be negative when mode is 'add'")
+        return self
 
 
 class TextImport(BaseModel):

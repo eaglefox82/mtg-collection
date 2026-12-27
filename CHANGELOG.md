@@ -2,6 +2,12 @@
 
 All notable changes to this project are recorded here. Dates are DD/MM/YYYY.
 
+## Unreleased
+
+- Cards show as used (with the deck names) or loose, with a filter, and suggestions offer
+  loose copies only by default.
+- Fix: the minus button on a deck failed with an error for every card.
+
 ## 0.1.0 - 09/10/2026
 
 - Docker image (amd64 and arm64) published to GHCR by GitHub Actions on every push to
