@@ -1,6 +1,6 @@
 .git
 .venv
-data
+/data
 tests/fixtures/photos
 __pycache__
 *.pyc
