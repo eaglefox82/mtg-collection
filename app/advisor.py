@@ -419,13 +419,18 @@ def resolve_basic(
         "LIMIT 1",
         (land_type,),
     ).fetchone()
+    owned = int(row["owned"]) if row is not None else 0
     if row is None:
         row = conn.execute(
             "SELECT c.*, s.name AS set_name FROM cards c JOIN sets s ON s.code = c.set_code "
             "WHERE c.name = ? AND c.paper = 1 ORDER BY c.released_at DESC LIMIT 1",
             (land_type,),
         ).fetchone()
-    return catalogue.card_view(row, rates) if row is not None else None
+    if row is None:
+        return None
+    view = catalogue.card_view(row, rates)
+    view["owned_quantity"] = owned
+    return view
 
 
 def _pips(cards: list[dict[str, Any]]) -> dict[str, float]:
@@ -676,6 +681,8 @@ def build(
     land_identity = identity or _identity(*[t["card"].get("colors") for t in taken])
     if not land_identity:
         land_identity = _identity(*[t["card"].get("color_identity") for t in taken])
+    if not identity:
+        identity = land_identity  # 60-card builds: report what the mana base actually covers
     land_plan = _land_plan(
         conn,
         rates,
