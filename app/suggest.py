@@ -90,7 +90,15 @@ _WORD = re.compile(r"[a-z][a-z'-]+")
 
 
 def _tokens(text: str) -> set[str]:
-    return {w for w in _WORD.findall(text.lower()) if w not in _STOP and len(w) > 2}
+    """Words worth matching on, singularised so "vampires" finds "Vampire" and "lands" finds "land"."""
+    out: set[str] = set()
+    for word in _WORD.findall(text.lower()):
+        if word in _STOP or len(word) <= 2:
+            continue
+        out.add(word)
+        if len(word) > 3 and word.endswith("s") and not word.endswith("ss"):
+            out.add(word[:-1])
+    return out
 
 
 def categorise(card: dict[str, Any]) -> str:

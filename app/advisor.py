@@ -328,7 +328,7 @@ def purchases(
     ]
     params: list[Any] = [f"$.{info['format']}"]
     identity = (
-        info["colour_identity"] if fmt.colour_identity or info["format"] == "commander" else ""
+        info["colour_identity"] if fmt.colour_identity or info["format"] == "commander" else "WUBRG"
     )
     for letter in "WUBRG":
         if letter not in identity:
@@ -368,7 +368,7 @@ def purchases(
         scored.append((score, card, "; ".join(reason)))
     scored.sort(key=lambda s: (-s[0], s[1].get("name") or ""))
     picks = scored[:limit]
-    total_aud = round(sum((c.get("price") or {}).get("aud") or 0 for _, c, _ in picks), 2)
+    total_aud = round(sum((c.get("prices") or {}).get("aud") or 0 for _, c, _ in picks), 2)
     return {
         "deck": {
             "id": deck_id,
@@ -381,7 +381,7 @@ def purchases(
                 "card": suggest._trim(card),
                 "category": suggest.categorise(card),
                 "why": why or "strong for the format",
-                "price_aud": (card.get("price") or {}).get("aud"),
+                "price_aud": (card.get("prices") or {}).get("aud"),
             }
             for _, card, why in picks
         ],
@@ -397,60 +397,72 @@ def _category_quotas(format_key: str, nonland_copies: int) -> dict[str, float]:
     return {k: v * max(nonland_copies, 1) for k, v in base.items()}
 
 
-def _pool_for_build(
-    conn: sqlite3.Connection,
-    rates: Rates,
-    *,
-    theme: str | None,
-    format_key: str,
-    commander_id: str | None,
-    colour_identity: str,
-) -> list[dict[str, Any]]:
-    return suggest.suggest(
-        conn,
-        rates,
-        commander_id=commander_id,
-        color_identity=colour_identity,
-        theme=theme or None,
-        format_key=format_key,
-        limit=400,
-    )["candidates"]
-
-
-def _pick_commander(
-    conn: sqlite3.Connection, rates: Rates, *, theme: str | None, colour_identity: str
-) -> dict[str, Any] | None:
-    """Best owned legendary creature for the theme — lowest EDHREC rank wins."""
+def _deck_names_by_oracle(conn: sqlite3.Connection, oracle_ids: set[str]) -> dict[str, list[str]]:
+    """Which active decks are holding each oracle — why a build would call a card borrowed."""
+    if not oracle_ids:
+        return {}
+    marks = ",".join("?" * len(oracle_ids))
     rows = conn.execute(
-        "SELECT c.*, s.name AS set_name, SUM(e.quantity) AS owned_quantity FROM collection_entries e "
-        "CROSS JOIN cards c ON c.id = e.card_id JOIN sets s ON s.code = c.set_code "
+        f"SELECT DISTINCT c.oracle_id, d.name FROM deck_cards dc JOIN cards c ON c.id = dc.card_id "
+        f"JOIN decks d ON d.id = dc.deck_id WHERE d.archived = 0 AND c.oracle_id IN ({marks}) "
+        f"ORDER BY d.name",
+        list(oracle_ids),
+    ).fetchall()
+    out: dict[str, list[str]] = {}
+    for r in rows:
+        out.setdefault(r[0], []).append(r[1])
+    return out
+
+
+def _owned_commanders(conn: sqlite3.Connection, rates: Rates) -> list[dict[str, Any]]:
+    """Legendary creatures Brendan owns that can head a Commander deck."""
+    rows = conn.execute(
+        "SELECT c.*, s.name AS set_name, SUM(e.quantity) AS owned_quantity "
+        "FROM collection_entries e CROSS JOIN cards c ON c.id = e.card_id "
+        "JOIN sets s ON s.code = c.set_code "
         "WHERE c.type_line LIKE '%Legendary%Creature%' "
         "AND json_extract(c.legalities, '$.commander') IN ('legal','restricted') "
         "AND c.oracle_id NOT IN (SELECT oracle_id FROM suggestion_excludes) "
-        "GROUP BY c.oracle_id ORDER BY c.edhrec_rank IS NULL, c.edhrec_rank LIMIT 200",
-        (),
+        "GROUP BY c.oracle_id",
     ).fetchall()
+    return [catalogue.card_view(r, rates, owned_quantity=r["owned_quantity"]) for r in rows]
+
+
+def _pick_commander(
+    commanders: list[dict[str, Any]], pool: list[dict[str, Any]], theme: str | None,
+    colour_identity: str,
+) -> dict[str, Any] | None:
+    """The owned commander that actually covers the most of the theme.
+
+    Picking on EDHREC rank alone produced nonsense — a mono-red commander for a vampire theme,
+    with nothing legal to put in the deck. Score instead by how much of the theme fits its colours.
+    """
+    if not pool:
+        return None
     tokens = suggest._tokens(theme) if theme else set()
     best, best_score = None, -1.0
-    for r in rows:
-        card = catalogue.card_view(r, rates)
-        identity = _identity(card.get("color_identity"))
+    for candidate in commanders:
+        identity = _identity(candidate.get("color_identity"))
         if colour_identity and any(ch not in colour_identity for ch in identity):
             continue
-        score = 0.0
+        covered = sum(
+            1
+            for item in pool
+            if item["card"]["oracle_id"] != candidate["oracle_id"]
+            and all(ch in identity for ch in _identity(item["card"].get("color_identity")))
+        )
+        own_tokens = 0
         if tokens:
-            hits = (
-                suggest._tokens(
-                    f"{card['name']} {card.get('type_line') or ''} {card.get('oracle_text') or ''}"
+            own_tokens = len(
+                tokens
+                & suggest._tokens(
+                    f"{candidate['name']} {candidate.get('type_line') or ''} "
+                    f"{candidate.get('oracle_text') or ''}"
                 )
-                & tokens
             )
-            score += 10.0 * len(hits)
-        rank = card.get("edhrec_rank")
-        if rank:
-            score += max(0.0, 6.0 - rank / 2500.0)
+        score = covered + 3.0 * own_tokens
         if score > best_score:
-            best, best_score = card, score
+            best, best_score = candidate, score
     return best
 
 
@@ -464,11 +476,29 @@ def build(
     commander_id: str | None = None,
     use_llm: bool = True,
 ) -> dict[str, Any]:
-    """A decklist from owned loose cards, around a theme, legal in the chosen format."""
+    """A decklist from cards Brendan owns, around a theme, legal in the chosen format.
+
+    Sleeved cards count: a card in an active deck can be proposed, but it is labelled ``borrowed``
+    so the deck never pretends two copies exist. Loose copies are preferred everywhere.
+    """
     if format_key not in BUILD_FORMATS:
         raise ValueError(f"build supports {', '.join(BUILD_FORMATS)}")
     fmt = rules.FORMATS[format_key]
     identity = _identity(colours)
+
+    # One pool, every colour: the commander is chosen from what the theme can actually support.
+    pool = suggest.suggest(
+        conn,
+        rates,
+        color_identity="WUBRG",
+        theme=theme or None,
+        format_key=format_key,
+        include_used=True,
+        limit=400,
+    )["candidates"]
+    if not pool:
+        raise ValueError(f'nothing you own matches "{theme}" and is legal in {fmt.name}')
+
     commander = None
     if format_key == "commander":
         if commander_id:
@@ -476,82 +506,84 @@ def build(
             if commander is None:
                 raise ValueError("no such commander")
         else:
-            commander = _pick_commander(conn, rates, theme=theme, colour_identity=identity)
+            commanders = _owned_commanders(conn, rates)
+            commander = _pick_commander(commanders, pool, theme, identity)
             if commander is None:
                 raise ValueError(
-                    "no owned legendary creature fits that theme — name one, or widen the colours"
+                    "no commander you own covers that theme — name one, or widen the colours"
                 )
-        assert commander is not None  # both branches above raise otherwise
         identity = _identity(commander.get("color_identity"))
+
+    pool = [
+        item
+        for item in pool
+        if all(ch in identity for ch in _identity(item["card"].get("color_identity")))
+        and item["card"]["oracle_id"] != (commander or {}).get("oracle_id")
+    ]
 
     need = 100 if format_key == "commander" else fmt.min_main
     land_target = LAND_TARGET.get(format_key, 24)
     nonland_need = need - land_target - (1 if commander else 0)
 
-    pool = _pool_for_build(
-        conn,
-        rates,
-        theme=theme,
-        format_key=format_key,
-        commander_id=commander["id"] if commander else None,
-        colour_identity=identity,
-    )
     lands = [p for p in pool if "Land" in (p["card"].get("type_line") or "")]
     spells = [p for p in pool if "Land" not in (p["card"].get("type_line") or "")]
+    # Loose copies first at equal score, so a build prefers cards that are not doing other work.
+    spells.sort(key=lambda p: (0 if (p["card"].get("loose_quantity") or 0) > 0 else 1, -p["score"]))
+    lands.sort(key=lambda p: (0 if (p["card"].get("loose_quantity") or 0) > 0 else 1, -p["score"]))
 
     quotas = _category_quotas(format_key, nonland_need)
     taken: list[dict[str, Any]] = []
     counts: dict[str, int] = {}
-    seen_oracles: set[str] = set()
+    seen: set[str] = set()
     max_copies = fmt.max_copies
 
     def take(item: dict[str, Any], quantity: int) -> None:
         card = item["card"]
-        category = item["category"]
-        taken.append({"card": card, "quantity": quantity, "category": category, "why": item["why"]})
-        counts[category] = counts.get(category, 0) + quantity
-        seen_oracles.add(card["oracle_id"])
+        borrowed = (card.get("loose_quantity") or 0) == 0
+        taken.append(
+            {
+                "card": card,
+                "quantity": quantity,
+                "category": item["category"],
+                "why": item["why"],
+                "borrowed": borrowed,
+            }
+        )
+        counts[item["category"]] = counts.get(item["category"], 0) + quantity
+        seen.add(card["oracle_id"])
 
-    # First pass: fill each job up to its quota, best-scored first.
     for category, quota in sorted(quotas.items(), key=lambda kv: -kv[1]):
         for item in spells:
-            if counts.get(category, 0) >= quota:
+            if counts.get(category, 0) >= quota or sum(counts.values()) >= nonland_need:
                 break
-            if item["category"] != category or item["card"]["oracle_id"] in seen_oracles:
+            if item["category"] != category or item["card"]["oracle_id"] in seen:
                 continue
-            copies = (
-                1 if fmt.singleton else min(max_copies, item["card"].get("loose_quantity") or 1)
-            )
             room = int(quota - counts.get(category, 0))
+            copies = (
+                1 if fmt.singleton else min(max_copies, item["card"].get("owned_quantity") or 1)
+            )
             take(item, max(1, min(copies, room)))
-        if sum(counts.values()) >= nonland_need:
-            break
 
-    # Second pass: any legal spell, best-scored first, until the non-land slots are full.
     for item in spells:
         if sum(counts.values()) >= nonland_need:
             break
-        if item["card"]["oracle_id"] in seen_oracles:
+        if item["card"]["oracle_id"] in seen:
             continue
-        copies = 1 if fmt.singleton else min(max_copies, item["card"].get("loose_quantity") or 1)
+        copies = 1 if fmt.singleton else min(max_copies, item["card"].get("owned_quantity") or 1)
         take(item, max(1, min(copies, nonland_need - sum(counts.values()))))
 
-    # Lands last, out of the pool, else the shortfall is reported as basic lands to pull from the box.
     land_taken = 0
     for item in lands:
         if land_taken >= land_target:
             break
-        if item["card"]["oracle_id"] in seen_oracles:
+        if item["card"]["oracle_id"] in seen:
             continue
         take(item, 1)
         land_taken += 1
-    basics_needed = max(0, land_target - land_taken)
 
     total = sum(t["quantity"] for t in taken) + (1 if commander else 0)
-    shortfall = {
-        "nonland": max(0, nonland_need - sum(counts.values())),
-        "lands": basics_needed,
-    }
+    borrowed = [t for t in taken if t["borrowed"]]
+    by_oracle = _deck_names_by_oracle(conn, {t["card"]["oracle_id"] for t in borrowed})
     result: dict[str, Any] = {
         "theme": theme,
         "format": format_key,
@@ -564,15 +596,27 @@ def build(
             "nonland": sum(counts.values()),
             "lands": land_taken,
             "jobs": counts,
+            "borrowed": sum(t["quantity"] for t in borrowed),
         },
+        "borrowed": [
+            {
+                "name": t["card"]["name"],
+                "quantity": t["quantity"],
+                "in_decks": by_oracle.get(t["card"]["oracle_id"], []),
+            }
+            for t in borrowed
+        ],
         "need": {"total": need, "nonland": nonland_need, "lands": land_target},
-        "shortfall": shortfall,
-        "complete": total == need and not shortfall["nonland"],
+        "shortfall": {
+            "nonland": max(0, nonland_need - sum(counts.values())),
+            "lands": max(0, land_target - land_taken),
+        },
+        "complete": total == need and sum(counts.values()) >= nonland_need,
         "pool": {"considered": len(pool), "spells": len(spells), "lands": len(lands)},
         "llm": {"used": False, "model": None, "ms": None, "error": None},
         "note": (
-            "Built only from loose copies you own. Basic lands are assumed to be in your box and are "
-            "reported as a count, not added."
+            'Built from cards you own. "borrowed" means the copy is sleeved in another deck, so '
+            "building this would mean moving it. Basic lands are reported as a count, not added."
         ),
     }
     if not use_llm:
