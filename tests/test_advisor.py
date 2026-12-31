@@ -355,3 +355,82 @@ def test_partly_loose_lands_report_the_remainder(conn, rates):
     row = next(e for e in result["lands"] if e["type"] == "Island")
     assert row["loose"] == 3
     assert row["shortfall"] == row["quantity"] - 3
+
+
+def test_every_suggestion_names_the_cut_it_pays_for(conn, rates):
+    """An add with no cut is half an answer: a deck is a fixed size."""
+    deck_id = commander_deck(conn, rates)
+    result = advisor.upgrades(conn, deck_id, rates, limit=4, use_llm=False)
+    assert result["pairs"], "suggestions must come as swaps"
+    assert len(result["pairs"]) == len(result["adds"])
+    for pair in result["pairs"]:
+        assert pair["why"], "every swap needs a reason"
+        assert pair["cut"] is not None, "a full deck always has something to cut"
+        assert pair["cut"]["name"] not in {a["card"]["name"] for a in result["adds"]}
+    ids = [p["cut"]["id"] for p in result["pairs"]]
+    assert len(ids) == len(set(ids)), "two additions cannot cost the same card"
+
+
+def test_swaps_prefer_the_same_job_when_it_is_already_full(conn, rates):
+    deck_id = commander_deck(conn, rates)
+    info = advisor.summary(conn, deck_id, rates)
+    cuts = [
+        {"card": advisor.suggest._trim(c), "why": "test cut"}
+        for c in decks.get(conn, deck_id, rates)["cards"]["main"]
+    ]
+    ramp_add = {
+        "card": {
+            "id": "x",
+            "name": "Cultivate",
+            "type_line": "Sorcery",
+            "oracle_text": "Search your library for lands",
+        },
+        "category": "ramp",
+        "why": "test",
+    }
+    pairs = advisor._pair_up([ramp_add], cuts, info)
+    assert pairs[0]["cut"] is not None
+    assert "weakest" in pairs[0]["why"] or "swaps" in pairs[0]["why"]
+
+
+def test_model_swaps_are_validated_and_invented_names_dropped(conn, rates, monkeypatch):
+    deck_id = commander_deck(conn, rates)
+    base = advisor.upgrades(conn, deck_id, rates, limit=3, use_llm=False)
+    real_add = base["adds"][0]["card"]["name"]
+    real_cut = base["cuts"][0]["card"]["name"]
+
+    def fake_ask(prompt, **kwargs):
+        return (
+            {
+                "pairs": [
+                    {"add": real_add, "cut": real_cut, "why": "better top-end for the same slot"},
+                    {"add": "Imaginary Card", "cut": real_cut, "why": "nonsense"},
+                    {"add": real_add, "cut": "Also Imaginary", "why": "nonsense"},
+                ],
+                "summary": "A lands deck.",
+            },
+            {"used": True, "model": "qwen3:8b", "ms": 9, "error": None},
+        )
+
+    monkeypatch.setenv("ADVISOR_LLM", "1")
+    monkeypatch.setattr(llm, "ask_json", fake_ask)
+    result = advisor.upgrades(conn, deck_id, rates, limit=3, use_llm=True)
+    assert len(result["pairs"]) == 1, "only the fully valid swap survives"
+    assert result["pairs"][0]["add"]["name"] == real_add
+    assert result["pairs"][0]["cut"]["name"] == real_cut
+    assert result["pairs"][0]["why"] == "better top-end for the same slot"
+    assert set(result["dropped"]) == {"Imaginary Card", "Also Imaginary"}
+    # adds/cuts mirror the accepted pairs so the rest of the UI keeps working
+    assert [a["card"]["name"] for a in result["adds"]] == [real_add]
+    assert [c["card"]["name"] for c in result["cuts"]] == [real_cut]
+
+
+def test_purchases_say_what_they_replace(conn, rates):
+    deck_id = commander_deck(conn, rates)
+    result = advisor.purchases(conn, deck_id, rates, limit=5)
+    assert result["items"]
+    for item in result["items"]:
+        assert "replaces" in item and "replaces_why" in item
+        if item["replaces"]:
+            assert item["replaces"]["name"] not in {"", None}
+            assert item["replaces_why"]

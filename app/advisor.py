@@ -152,6 +152,46 @@ def _cut_candidates(cards: list[dict[str, Any]], limit: int) -> list[dict[str, A
     ]
 
 
+def _pair_up(
+    adds: list[dict[str, Any]],
+    cuts: list[dict[str, Any]],
+    info: dict[str, Any],
+    *,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """Say what each addition displaces, and why.
+
+    A suggestion that only says "add this" is half an answer: a deck is a fixed size, so every add
+    costs a cut. Cuts arrive sorted worst-first, so the honest partner for an addition is the
+    weakest card overall, or the weakest card in the same job when that job is already full.
+    """
+    targets = _category_quotas(info["format"], info["nonland_copies"])
+    remaining = list(cuts)
+    pairs: list[dict[str, Any]] = []
+    for add in adds[:limit] if limit else adds:
+        category = add.get("category") or suggest.categorise(add["card"])
+        same = [c for c in remaining if suggest.categorise(c["card"]) == category]
+        full = info["categories"].get(category, 0) >= max(1.0, targets.get(category, 0))
+        pick = None
+        if full and same:
+            pick = same[0]
+            why = f"swaps a weaker {category} card for a better one ({pick['why']})"
+        elif remaining:
+            pick = remaining[0]
+            why = f"fills a {category} slot by cutting the deck's weakest card ({pick['why']})"
+        if pick is not None:
+            remaining.remove(pick)
+        pairs.append(
+            {
+                "add": add["card"],
+                "cut": pick["card"] if pick else None,
+                "category": category,
+                "why": why if pick else "no obvious cut — this deck has room for it",
+            }
+        )
+    return pairs
+
+
 def _card_line(card: dict[str, Any]) -> str:
     text = re.sub(r"\s+", " ", (card.get("oracle_text") or ""))[:180]
     return f"- {card['name']} ({card.get('mana_cost') or 'no cost'}, {card.get('type_line') or ''}): {text}"
@@ -201,11 +241,18 @@ def upgrades(
             {"card": a["card"], "category": a["category"], "why": a["why"]} for a in adds[:limit]
         ],
         "cuts": [{"card": c["card"], "why": c["why"]} for c in cuts[:limit]],
+        "pairs": [],
         "considered": pool["considered"],
         "llm": {"used": False, "model": None, "ms": None, "error": None},
         "dropped": [],
         "note": "Owned cards only, loose copies only. Nothing here changes the deck until you add it.",
     }
+    result["pairs"] = _pair_up(
+        [{"card": a["card"], "category": a["category"], "why": a["why"]} for a in result["adds"]],
+        [{"card": c["card"], "why": c["why"]} for c in cuts],
+        info,
+        limit=limit,
+    )
     if not use_llm:
         return result
 
@@ -251,10 +298,45 @@ def upgrades(
             }
         )
 
-    if picked_adds:
-        result["adds"] = picked_adds
-    if picked_cuts:
-        result["cuts"] = picked_cuts
+    # The model is now asked for swaps; older prompt shapes (adds/cuts) still work, silently.
+    picked_pairs, seen_cuts = [], set()
+    for item in parsed.get("pairs") or []:
+        if not isinstance(item, dict):
+            continue
+        add_match = _match(str(item.get("add") or ""), adds)
+        cut_match = _match(str(item.get("cut") or ""), cut_pool)
+        if add_match is None:
+            if item.get("add"):
+                dropped.append(str(item.get("add")))
+            continue
+        if cut_match is None:
+            if item.get("cut"):
+                dropped.append(str(item.get("cut")))
+            continue
+        if cut_match["card"]["id"] in seen_cuts:
+            continue  # two additions cannot cost the same card
+        seen_cuts.add(cut_match["card"]["id"])
+        picked_pairs.append(
+            {
+                "add": add_match["card"],
+                "cut": cut_match["card"],
+                "category": add_match["category"],
+                "why": str(item.get("why") or "")[:400] or f"replaces {cut_match['card']['name']}",
+            }
+        )
+
+    if picked_pairs:
+        result["pairs"] = picked_pairs
+        result["adds"] = [
+            {"card": p["add"], "category": p["category"], "why": p["why"]} for p in picked_pairs
+        ]
+        result["cuts"] = [{"card": p["cut"], "why": p["why"]} for p in picked_pairs]
+    else:
+        if picked_adds:
+            result["adds"] = picked_adds
+        if picked_cuts:
+            result["cuts"] = picked_cuts
+        result["pairs"] = _pair_up(result["adds"], cut_pool, info, limit=limit)
     if parsed.get("summary"):
         result["plan"] = str(parsed["summary"])[:600]
     result["dropped"] = dropped
@@ -288,10 +370,12 @@ Candidate cards Brendan already owns, legal in the format and inside the colour 
 Cards that could be cut:
 {chr(10).join("- " + c["card"]["name"] + " (" + (c["card"].get("type_line") or "") + "): " + c["why"] for c in cuts)}
 
-Choose the {max(1, limit)} best additions and the same number of cuts. Prefer fixing the deck's
-weakest jobs and its mana curve. Reply as JSON:
-{{"adds": [{{"name": "<exact name from the candidate list>", "why": "<one sentence>"}}],
-  "cuts": [{{"name": "<exact name from the cut list>", "why": "<one sentence>"}}],
+Choose the {max(1, limit)} best additions. For each one, name the single card it replaces from the
+cut list, and say why that trade is right — a deck is a fixed size, so every add costs a cut.
+Prefer fixing the deck's weakest jobs and its mana curve. Reply as JSON:
+{{"pairs": [{{"add": "<exact name from the candidate list>",
+            "cut": "<exact name from the cut list>",
+            "why": "<one sentence on why this card comes out for that one>"}}],
   "summary": "<two sentences on what this deck wants>"}}"""
 
 
@@ -369,6 +453,23 @@ def purchases(
     scored.sort(key=lambda s: (-s[0], s[1].get("name") or ""))
     picks = scored[:limit]
     total_aud = round(sum((c.get("prices") or {}).get("aud") or 0 for _, c, _ in picks), 2)
+
+    # Buying a card only helps if something comes out for it — same rule as the owned suggestions.
+    deck = decks.get(conn, deck_id, rates, with_validation=False) or {
+        "cards": {"commander": [], "companion": [], "main": []}
+    }
+    deck_cards = [c for role in ("commander", "companion", "main") for c in deck["cards"][role]]
+    cuts = _cut_candidates(deck_cards, 12)
+    pairs = _pair_up(
+        [
+            {"card": card, "category": suggest.categorise(card), "why": why}
+            for _, card, why in picks
+        ],
+        [{"card": c["card"], "why": c["why"]} for c in cuts],
+        info,
+        limit=len(picks),
+    )
+
     return {
         "deck": {
             "id": deck_id,
@@ -382,8 +483,10 @@ def purchases(
                 "category": suggest.categorise(card),
                 "why": why or "strong for the format",
                 "price_aud": (card.get("prices") or {}).get("aud"),
+                "replaces": pair["cut"],
+                "replaces_why": pair["why"],
             }
-            for _, card, why in picks
+            for (_, card, why), pair in zip(picks, pairs, strict=True)
         ],
         "total_aud": total_aud,
         "searched": len(rows),
@@ -488,9 +591,7 @@ def _land_plan(
     if weight_total <= 0:
         # Nothing to go on (no spells, or only colourless ones): split the base evenly.
         base, extra = divmod(slots, len(colours))
-        counts = {
-            ch: base + (1 if index < extra else 0) for index, ch in enumerate(colours)
-        }
+        counts = {ch: base + (1 if index < extra else 0) for index, ch in enumerate(colours)}
     else:
         raw = {ch: slots * weights.get(ch, 0.0) / weight_total for ch in colours}
         counts = {ch: int(raw[ch]) for ch in colours}

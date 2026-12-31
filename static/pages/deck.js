@@ -167,17 +167,25 @@ export default function DeckPage({ route }) {
               : `Heuristic ranking — the local model ${advice.data.upgrades.llm.error ? "is unavailable (" + advice.data.upgrades.llm.error.slice(0, 60) + ")" : "was not asked"}.`}
             ${advice.data.upgrades.dropped && advice.data.upgrades.dropped.length ? ` Ignored ${advice.data.upgrades.dropped.length} name${advice.data.upgrades.dropped.length === 1 ? "" : "s"} the model invented.` : ""}
           </div>
-          <h3 class="small">Add — from your loose cards</h3>
-          <div class="list">${advice.data.upgrades.adds.map((a) => html`<div class="item" style="grid-template-columns:36px 1fr auto" key=${a.card.id}>
-            <${CardImage} card=${a.card} class="thumb" style="width:36px;height:50px" />
-            <div><div class="title">${a.card.name} <span class="chip">${a.category}</span></div><div class="sub">${a.why}</div></div>
-            <button class="btn icon sm" aria-label="Add" onClick=${() => { setCards([{ card_id: a.card.id, quantity: 1, role: "main" }]); toast(`Added ${a.card.name}`, "ok"); }}>${icons.plus()}</button>
+          <h3 class="small">Swaps — in, out, and why</h3>
+          <div class="list">${(advice.data.upgrades.pairs && advice.data.upgrades.pairs.length
+            ? advice.data.upgrades.pairs
+            : advice.data.upgrades.adds.map((a) => ({ add: a.card, cut: null, category: a.category, why: a.why }))
+          ).map((pair) => html`<div class="item" style="grid-template-columns:1fr auto;align-items:start" key=${pair.add.id + "-" + (pair.cut ? pair.cut.id : "none")}>
+            <div>
+              <div class="row wrap" style="gap:6px;align-items:center">
+                <span class="chip ok">＋ ${pair.add.name}</span>
+                ${pair.cut ? html`<span class="small muted">for</span><span class="chip danger">－ ${pair.cut.name}</span>` : html`<span class="chip">no cut needed</span>`}
+                <span class="chip">${pair.category || ""}</span>
+              </div>
+              <div class="sub" style="margin-top:4px">${pair.why}</div>
+            </div>
+            <div class="row" style="gap:2px">
+              ${pair.cut ? html`<button class="btn icon sm ghost" aria-label=${`Remove ${pair.cut.name}`} title=${`Cut ${pair.cut.name}`} onClick=${() => setCards([{ card_id: pair.cut.id, quantity: -1, role: "main" }])}>${icons.minus()}</button>` : null}
+              <button class="btn icon sm" aria-label=${`Add ${pair.add.name}`} title=${`Add ${pair.add.name}`} onClick=${() => setCards([{ card_id: pair.add.id, quantity: 1, role: "main" }])}>${icons.plus()}</button>
+            </div>
           </div>`)}</div>
-          <h3 class="small">Cut</h3>
-          <div class="list">${advice.data.upgrades.cuts.map((c) => html`<div class="item" style="grid-template-columns:1fr auto" key=${c.card.id}>
-            <div><div class="title">${c.card.name}</div><div class="sub">${c.why}</div></div>
-            <button class="btn icon sm ghost" aria-label="Remove one" onClick=${() => setCards([{ card_id: c.card.id, quantity: -1, role: "main" }])}>${icons.minus()}</button>
-          </div>`)}</div>
+          <div class="small muted">Each add costs a cut: the minus button takes the card out, the plus puts the new one in.</div>
           <div class="small muted">${advice.data.upgrades.note}</div>
         </div>` : null}
 
@@ -198,7 +206,9 @@ export default function DeckPage({ route }) {
           <div class="row between"><span class="small muted">${advice.data.buys.items.length} cards to buy</span><strong>${fmt.aud(advice.data.buys.total_aud)}</strong></div>
           <div class="list">${advice.data.buys.items.map((b) => html`<div class="item" style="grid-template-columns:36px 1fr auto" key=${b.card.id}>
             <${CardImage} card=${b.card} class="thumb" style="width:36px;height:50px" />
-            <div><div class="title">${b.card.name} <span class="chip">${b.category}</span></div><div class="sub">${b.why}</div></div>
+            <div><div class="title">${b.card.name} <span class="chip">${b.category}</span></div>
+              <div class="sub">${b.why}</div>
+              ${b.replaces ? html`<div class="sub" style="margin-top:2px">replaces <strong>${b.replaces.name}</strong> — ${b.replaces_why}</div>` : null}</div>
             <div style="text-align:right"><div>${b.price_aud == null ? "no price" : fmt.aud(b.price_aud)}</div><a class="small muted" href="https://www.scryfall.com/card/${b.card.set_code}/${b.card.collector_number}" target="_blank" rel="noreferrer">view</a></div>
           </div>`)}</div>
           <button class="btn block" onClick=${() => { const t = advice.data.buys.items.map((b) => `${b.card.name}`).join("\n"); navigator.clipboard.writeText(t).then(() => toast("Buy list copied", "ok")); }}>${icons.copy()} Copy buy list</button>
