@@ -397,6 +397,89 @@ def _category_quotas(format_key: str, nonland_copies: int) -> dict[str, float]:
     return {k: v * max(nonland_copies, 1) for k, v in base.items()}
 
 
+BASIC_TYPES = {"W": "Plains", "U": "Island", "B": "Swamp", "R": "Mountain", "G": "Forest"}
+
+
+def resolve_basic(
+    conn: sqlite3.Connection, rates: Rates, land_type: str, card_id: str | None = None
+) -> dict[str, Any] | None:
+    """Pick the printing for a basic land: the one asked for, else an owned one, else the newest."""
+    if card_id:
+        row = conn.execute(
+            "SELECT c.*, s.name AS set_name FROM cards c JOIN sets s ON s.code = c.set_code "
+            "WHERE c.id = ?",
+            (card_id,),
+        ).fetchone()
+        if row is not None and row["name"] == land_type:
+            return catalogue.card_view(row, rates)
+    row = conn.execute(
+        "SELECT c.*, s.name AS set_name, SUM(e.quantity) AS owned FROM collection_entries e "
+        "JOIN cards c ON c.id = e.card_id JOIN sets s ON s.code = c.set_code "
+        "WHERE c.name = ? GROUP BY c.oracle_id ORDER BY SUM(e.quantity) DESC, c.released_at DESC "
+        "LIMIT 1",
+        (land_type,),
+    ).fetchone()
+    if row is None:
+        row = conn.execute(
+            "SELECT c.*, s.name AS set_name FROM cards c JOIN sets s ON s.code = c.set_code "
+            "WHERE c.name = ? AND c.paper = 1 ORDER BY c.released_at DESC LIMIT 1",
+            (land_type,),
+        ).fetchone()
+    return catalogue.card_view(row, rates) if row is not None else None
+
+
+def _pips(cards: list[dict[str, Any]]) -> dict[str, float]:
+    """Colour weight of the spells, counted from mana costs — lands follow what the deck casts."""
+    weights = {c: 0.0 for c in "WUBRG"}
+    for item in cards:
+        cost = item["card"].get("mana_cost") or ""
+        for letter in re.findall(r"\{([WUBRG])\}", cost):
+            weights[letter] += item["quantity"]
+    return weights
+
+
+def _land_plan(
+    conn: sqlite3.Connection,
+    rates: Rates,
+    *,
+    slots: int,
+    identity: str,
+    spells: list[dict[str, Any]],
+    art: dict[str, str] | None,
+) -> list[dict[str, Any]]:
+    """Basic lands as a count per type, with an optional chosen printing for art."""
+    colours = [ch for ch in "WUBRG" if ch in identity] or ["C"]
+    weights = _pips(spells)
+    if colours == ["C"]:
+        colours, weights = ["C"], {"C": 1.0}
+    total = sum(weights.get(ch, 0.0) for ch in colours) or 1.0
+    raw = {ch: slots * weights.get(ch, 0.0) / total for ch in colours}
+    counts = {ch: int(raw[ch]) for ch in colours}
+    short = max(0, slots - sum(counts.values()))
+    for ch in sorted(colours, key=lambda c: raw[c] - int(raw[c]), reverse=True)[:short]:
+        counts[ch] += 1
+
+    plan: list[dict[str, Any]] = []
+    for ch in colours:
+        qty = counts[ch]
+        if qty <= 0:
+            continue
+        land_type = BASIC_TYPES.get(ch, "Wastes")
+        chosen = (art or {}).get(land_type) or (art or {}).get(ch)
+        printing = resolve_basic(conn, rates, land_type, chosen)
+        plan.append(
+            {
+                "type": land_type,
+                "colour": None if ch == "C" else ch,
+                "quantity": qty,
+                "art": chosen,
+                "card": printing,
+                "generic": chosen is None,
+            }
+        )
+    return plan
+
+
 def _deck_names_by_oracle(conn: sqlite3.Connection, oracle_ids: set[str]) -> dict[str, list[str]]:
     """Which active decks are holding each oracle — why a build would call a card borrowed."""
     if not oracle_ids:
@@ -429,7 +512,9 @@ def _owned_commanders(conn: sqlite3.Connection, rates: Rates) -> list[dict[str, 
 
 
 def _pick_commander(
-    commanders: list[dict[str, Any]], pool: list[dict[str, Any]], theme: str | None,
+    commanders: list[dict[str, Any]],
+    pool: list[dict[str, Any]],
+    theme: str | None,
     colour_identity: str,
 ) -> dict[str, Any] | None:
     """The owned commander that actually covers the most of the theme.
@@ -474,6 +559,7 @@ def build(
     format_key: str,
     colours: str | None = None,
     commander_id: str | None = None,
+    basic_art: dict[str, str] | None = None,
     use_llm: bool = True,
 ) -> dict[str, Any]:
     """A decklist from cards Brendan owns, around a theme, legal in the chosen format.
@@ -517,7 +603,8 @@ def build(
     pool = [
         item
         for item in pool
-        if all(ch in identity for ch in _identity(item["card"].get("color_identity")))
+        # An empty identity means "no colour choice made" (60-card formats), not "colourless only".
+        if (not identity or all(ch in identity for ch in _identity(item["card"].get("color_identity"))))
         and item["card"]["oracle_id"] != (commander or {}).get("oracle_id")
     ]
 
@@ -572,16 +659,35 @@ def build(
         copies = 1 if fmt.singleton else min(max_copies, item["card"].get("owned_quantity") or 1)
         take(item, max(1, min(copies, nonland_need - sum(counts.values()))))
 
+    # Non-basic lands he owns (duals, utility) are taken as themselves; the rest of the mana base
+    # is planned by basic type, so it can be counted generically or pinned to a set for art.
+    nonbasics = [p for p in lands if "Basic Land" not in (p["card"].get("type_line") or "")]
+    basic_slots = land_target
+    nonbasic_cap = max(0, int(land_target * 0.30))
     land_taken = 0
-    for item in lands:
-        if land_taken >= land_target:
+    for item in nonbasics:
+        if land_taken >= nonbasic_cap:
             break
         if item["card"]["oracle_id"] in seen:
             continue
         take(item, 1)
         land_taken += 1
+    basic_slots = land_target - land_taken
+    land_identity = identity or _identity(*[t["card"].get("colors") for t in taken])
+    if not land_identity:
+        land_identity = _identity(*[t["card"].get("color_identity") for t in taken])
+    land_plan = _land_plan(
+        conn,
+        rates,
+        slots=basic_slots,
+        identity=land_identity,
+        spells=[t for t in taken if "Land" not in (t["card"].get("type_line") or "")],
+        art=basic_art,
+    )
+    land_taken += sum(entry["quantity"] for entry in land_plan)
 
-    total = sum(t["quantity"] for t in taken) + (1 if commander else 0)
+    basic_copies = sum(entry["quantity"] for entry in land_plan)
+    total = sum(t["quantity"] for t in taken) + basic_copies + (1 if commander else 0)
     borrowed = [t for t in taken if t["borrowed"]]
     by_oracle = _deck_names_by_oracle(conn, {t["card"]["oracle_id"] for t in borrowed})
     result: dict[str, Any] = {
@@ -591,6 +697,7 @@ def build(
         "colour_identity": identity,
         "commander": commander,
         "deck": taken,
+        "lands": land_plan,
         "counts": {
             "total": total,
             "nonland": sum(counts.values()),

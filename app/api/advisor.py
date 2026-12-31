@@ -89,6 +89,8 @@ class BuildRequest(BaseModel):
     format: str = "commander"
     colours: str | None = Field(default=None, max_length=5)
     commander_id: str | None = None
+    # Land type -> card id of the printing he wants for art. Types left out are just a count.
+    basic_art: dict[str, str] | None = None
     llm_off: bool = False
 
 
@@ -107,6 +109,7 @@ def build(
             format_key=body.format,
             colours=body.colours,
             commander_id=body.commander_id,
+            basic_art=body.basic_art or {},
             use_llm=not body.llm_off,
         )
     except ValueError as exc:
