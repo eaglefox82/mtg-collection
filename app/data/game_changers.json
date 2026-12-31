@@ -1,0 +1,301 @@
+{
+ "_source": "Wizards Commander Brackets Beta Update, 14 December 2026; oracle ids verified against Scryfall q=is:gamechanger (59/59 names match). Categories: Disruption, Tutors, Resource Advantage, Permanent Fast Mana, Combo Pieces.",
+ "_refreshed": "2026-12-31",
+ "cards": [
+  {
+   "name": "Ad Nauseam",
+   "oracle_id": "981b0e21-e5e6-4a1e-bfde-679d56623f7f",
+   "category": "Combo Pieces"
+  },
+  {
+   "name": "Ancient Tomb",
+   "oracle_id": "23467047-6dba-4498-b783-1ebc4f74b8c2",
+   "category": "Permanent Fast Mana"
+  },
+  {
+   "name": "Aura Shards",
+   "oracle_id": "8d03d050-391c-4311-8c42-4ee632d40fdc",
+   "category": "Disruption"
+  },
+  {
+   "name": "Bolas's Citadel",
+   "oracle_id": "2bd111bb-ce02-414c-b5b7-e0e037d8d96b",
+   "category": "Resource Advantage"
+  },
+  {
+   "name": "Braids, Cabal Minion",
+   "oracle_id": "d85aa59b-c6aa-4b2f-885c-59d6e5e6e8b9",
+   "category": "Disruption"
+  },
+  {
+   "name": "Chrome Mox",
+   "oracle_id": "ec3d4466-547c-4e02-b1b5-a156ec4637e9",
+   "category": "Permanent Fast Mana"
+  },
+  {
+   "name": "Crop Rotation",
+   "oracle_id": "28b46183-c62f-47b1-9fee-3ba148202cab",
+   "category": "Tutors"
+  },
+  {
+   "name": "Cyclonic Rift",
+   "oracle_id": "d75b9c82-1b49-4c3e-a1b5-aeef57d6644b",
+   "category": "Disruption"
+  },
+  {
+   "name": "Demonic Consultation",
+   "oracle_id": "9a1412db-45ad-46ea-8f12-a85d203113d8",
+   "category": "Tutors"
+  },
+  {
+   "name": "Demonic Tutor",
+   "oracle_id": "82004860-e589-4e38-8d61-8c0210e4ea39",
+   "category": "Tutors"
+  },
+  {
+   "name": "Displacer Kitten",
+   "oracle_id": "09ef446c-a13d-49d9-a94c-cd5f5a2d440b",
+   "category": "Combo Pieces"
+  },
+  {
+   "name": "Drannith Magistrate",
+   "oracle_id": "aadd10d0-6dd0-4bdc-8d93-ff08e29a5863",
+   "category": "Disruption"
+  },
+  {
+   "name": "Enlightened Tutor",
+   "oracle_id": "c5229c17-b7be-4b05-b683-f2277edc4849",
+   "category": "Tutors"
+  },
+  {
+   "name": "Entomb",
+   "oracle_id": "299fc083-0834-4064-8344-f895aff68867",
+   "category": "Tutors"
+  },
+  {
+   "name": "Farewell",
+   "oracle_id": "4eb813fd-2d5a-4b02-8193-662681ef4e7d",
+   "category": "Disruption"
+  },
+  {
+   "name": "Field of the Dead",
+   "oracle_id": "aa959340-c869-4caa-92c7-572bd8d23eef",
+   "category": "Resource Advantage"
+  },
+  {
+   "name": "Fierce Guardianship",
+   "oracle_id": "d09c9cba-fdd2-479b-ad5d-d05181c3e3f9",
+   "category": "Disruption"
+  },
+  {
+   "name": "Force of Will",
+   "oracle_id": "956381ba-6d37-4a8a-846c-bad79222dbee",
+   "category": "Disruption"
+  },
+  {
+   "name": "Gaea's Cradle",
+   "oracle_id": "7c427c3d-ecd8-45ef-bebd-8f10f4a311db",
+   "category": "Permanent Fast Mana"
+  },
+  {
+   "name": "Gamble",
+   "oracle_id": "a54f0869-94c8-42af-9080-166efb9486a4",
+   "category": "Tutors"
+  },
+  {
+   "name": "Gemstone Caverns",
+   "oracle_id": "c0adbddc-b070-4c5f-afe0-0474c72a9251",
+   "category": "Permanent Fast Mana"
+  },
+  {
+   "name": "Gifts Ungiven",
+   "oracle_id": "58aec411-167d-4709-8560-793eaaed62c5",
+   "category": "Tutors"
+  },
+  {
+   "name": "Glacial Chasm",
+   "oracle_id": "73e7a2ad-d11c-4867-b97d-f971809da778",
+   "category": "Disruption"
+  },
+  {
+   "name": "Grand Arbiter Augustin IV",
+   "oracle_id": "1f8d4d5f-e82f-45f3-823e-1bb6b536eb18",
+   "category": "Disruption"
+  },
+  {
+   "name": "Grim Monolith",
+   "oracle_id": "229d6627-1292-4ae1-8849-b0f956fa6540",
+   "category": "Permanent Fast Mana"
+  },
+  {
+   "name": "Griselbrand",
+   "oracle_id": "f759d112-76db-4091-a22b-b9f19ab6fa5f",
+   "category": "Resource Advantage"
+  },
+  {
+   "name": "Humility",
+   "oracle_id": "ed7bdb3e-5c51-4547-9266-76a791e0b2b0",
+   "category": "Disruption"
+  },
+  {
+   "name": "Imperial Seal",
+   "oracle_id": "16cd0b90-f70c-4efa-b252-8de8784ef9a3",
+   "category": "Tutors"
+  },
+  {
+   "name": "Intuition",
+   "oracle_id": "3c9faba7-f2d3-4978-be94-020dc8003dc0",
+   "category": "Tutors"
+  },
+  {
+   "name": "Jeska's Will",
+   "oracle_id": "0fd114c4-092b-4e28-b0dc-ef529f3bc73e",
+   "category": "Resource Advantage"
+  },
+  {
+   "name": "Lion's Eye Diamond",
+   "oracle_id": "ee6099b0-fb1f-42f1-b862-7708c6e36d05",
+   "category": "Permanent Fast Mana"
+  },
+  {
+   "name": "Mana Drain",
+   "oracle_id": "74d3277a-38e5-4732-afed-084a56148f20",
+   "category": "Resource Advantage"
+  },
+  {
+   "name": "Mana Vault",
+   "oracle_id": "736892cb-a34b-4bb9-b56c-e26e3db207a2",
+   "category": "Permanent Fast Mana"
+  },
+  {
+   "name": "Mishra's Workshop",
+   "oracle_id": "ba284fe6-bb29-455c-8321-9714a0cdc05e",
+   "category": "Permanent Fast Mana"
+  },
+  {
+   "name": "Mox Amber",
+   "oracle_id": "7a43bd27-fdd8-41f0-9bc4-92568f3408f1",
+   "category": "Permanent Fast Mana"
+  },
+  {
+   "name": "Mox Diamond",
+   "oracle_id": "f3c5978a-70fa-431f-933b-b954bd0db0ea",
+   "category": "Permanent Fast Mana"
+  },
+  {
+   "name": "Mox Opal",
+   "oracle_id": "de2440de-e948-4811-903c-0bbe376ff64d",
+   "category": "Permanent Fast Mana"
+  },
+  {
+   "name": "Mystical Tutor",
+   "oracle_id": "fb81f95c-70f8-4eb7-8d15-15d0ae23ec03",
+   "category": "Tutors"
+  },
+  {
+   "name": "Narset, Parter of Veils",
+   "oracle_id": "ab26fbe2-e808-48b9-8d0d-3fbb6c3d554f",
+   "category": "Disruption"
+  },
+  {
+   "name": "Natural Order",
+   "oracle_id": "8c1fe337-375a-4add-93b6-0ac39ed72b4f",
+   "category": "Tutors"
+  },
+  {
+   "name": "Necropotence",
+   "oracle_id": "94a844d2-0574-45a7-b347-e0e329767c42",
+   "category": "Resource Advantage"
+  },
+  {
+   "name": "Notion Thief",
+   "oracle_id": "f8dab16e-1d50-443e-9431-8b6f1cf61c9c",
+   "category": "Disruption"
+  },
+  {
+   "name": "Opposition Agent",
+   "oracle_id": "1f438b8f-fe23-4f3b-ab2e-f6c33676c462",
+   "category": "Disruption"
+  },
+  {
+   "name": "Orcish Bowmasters",
+   "oracle_id": "ea5103f5-27e0-4eb1-902c-7f34652d6bf3",
+   "category": "Disruption"
+  },
+  {
+   "name": "Rhystic Study",
+   "oracle_id": "53236dd7-845a-444c-96d5-f41ed7325d8f",
+   "category": "Resource Advantage"
+  },
+  {
+   "name": "Seedborn Muse",
+   "oracle_id": "463865bc-087e-477b-9e86-84e77f1ad931",
+   "category": "Resource Advantage"
+  },
+  {
+   "name": "Serra's Sanctum",
+   "oracle_id": "34187c71-6033-4058-aadc-2bc266f762be",
+   "category": "Permanent Fast Mana"
+  },
+  {
+   "name": "Smothering Tithe",
+   "oracle_id": "153376c9-dffd-458c-8ce3-a4c8269bc4e9",
+   "category": "Resource Advantage"
+  },
+  {
+   "name": "Survival of the Fittest",
+   "oracle_id": "119d719d-e965-45b4-9bc9-ac03211b10c2",
+   "category": "Tutors"
+  },
+  {
+   "name": "Sylvan Primordial",
+   "oracle_id": "52b88034-bf0f-4d29-b776-40ce421f1107",
+   "category": "Resource Advantage"
+  },
+  {
+   "name": "Tainted Pact",
+   "oracle_id": "1a85ba2b-ae10-4917-954a-7709b75a9740",
+   "category": "Tutors"
+  },
+  {
+   "name": "Teferi's Protection",
+   "oracle_id": "0d4ecdb1-ec90-497f-a7a4-1c68092b8757",
+   "category": "Disruption"
+  },
+  {
+   "name": "Tergrid, God of Fright // Tergrid's Lantern",
+   "oracle_id": "8485cfaa-1dbf-432b-b5d0-92a6aa6a329b",
+   "category": "Disruption"
+  },
+  {
+   "name": "Thassa's Oracle",
+   "oracle_id": "1de1b591-a73f-4974-b507-8c63e07a0868",
+   "category": "Combo Pieces"
+  },
+  {
+   "name": "The One Ring",
+   "oracle_id": "3aa83ed2-f48b-4ce6-a614-2c54ddf50538",
+   "category": "Resource Advantage"
+  },
+  {
+   "name": "The Tabernacle at Pendrell Vale",
+   "oracle_id": "69b409b3-fa16-4c79-8b46-215a7036ed46",
+   "category": "Disruption"
+  },
+  {
+   "name": "Underworld Breach",
+   "oracle_id": "27e0948b-9916-473b-8d8c-a51bdfbc7457",
+   "category": "Combo Pieces"
+  },
+  {
+   "name": "Vampiric Tutor",
+   "oracle_id": "ededbdae-d9dc-4206-9335-d7158f2d7700",
+   "category": "Tutors"
+  },
+  {
+   "name": "Worldly Tutor",
+   "oracle_id": "e8863518-0bfa-49c3-8c6e-6c9116a81051",
+   "category": "Tutors"
+  }
+ ]
+}
