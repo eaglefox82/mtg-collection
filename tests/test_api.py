@@ -212,3 +212,18 @@ def test_suggestion_exclusion_endpoints(client, conn):
     removed = client.delete(f"/api/v1/suggestions/exclude/{oid}").json()
     assert removed["excluded"] is False
     assert client.get("/api/v1/suggestions/exclude").json()["items"] == []
+
+def test_deletions_endpoint(client, conn):
+    from tests.conftest import card_id as cid
+
+    bolt = cid(conn, "Lightning Bolt", "m10")
+    entry = client.post("/api/v1/collection", json={"card_id": bolt, "quantity": 3}).json()
+    gone = client.delete(f"/api/v1/collection/{entry['id']}", params={"note": "mis-entry"})
+    assert gone.json()["deleted"] is True
+
+    body = client.get("/api/v1/deletions").json()
+    assert body["rows"] == 1 and body["total"] == 3
+    snap = body["items"][0]
+    assert snap["card_name"] == "Lightning Bolt" and snap["quantity"] == 3
+    assert snap["reason"] == "deleted" and snap["note"] == "mis-entry"
+    assert client.get("/api/v1/deletions", params={"reason": "sold"}).json()["rows"] == 0

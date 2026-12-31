@@ -212,6 +212,7 @@ def update(
     now = db.now_iso()
     with db.transaction(conn):
         if new_quantity == 0:
+            _log_deletion(conn, current, quantity=current["quantity"], reason="quantity-zero")
             conn.execute("DELETE FROM collection_entries WHERE id = ?", (entry_id,))
             _prune_tags(conn)
             return None
@@ -221,6 +222,10 @@ def update(
             (current["card_id"], new_finish, new_condition, new_language, entry_id),
         ).fetchone()
         if clash:
+            _log_deletion(
+                conn, current, quantity=current["quantity"], reason="merged",
+                note=f"merged into entry {clash['id']}",
+            )
             conn.execute(
                 "UPDATE collection_entries SET quantity = quantity + ?, updated_at = ? WHERE id = ?",
                 (new_quantity, now, clash["id"]),
@@ -248,8 +253,89 @@ def update(
     return get_entry(conn, entry_id)
 
 
-def remove(conn: sqlite3.Connection, entry_id: int) -> bool:
+def _tags_string(conn: sqlite3.Connection, entry_id: int) -> str:
+    row = conn.execute(
+        "SELECT group_concat(tag, ' ') AS tags FROM entry_tags WHERE entry_id = ?", (entry_id,)
+    ).fetchone()
+    return (row["tags"] if row and row["tags"] else "") or ""
+
+
+def _log_deletion(
+    conn: sqlite3.Connection,
+    current: sqlite3.Row | dict[str, Any],
+    *,
+    quantity: int,
+    reason: str,
+    by: str | None = None,
+    note: str | None = None,
+) -> int:
+    """Snapshot a row before it disappears. Must be called inside the same transaction."""
+    r = dict(current)
+    entry_id = r.get("id")
+    cur = conn.execute(
+        "INSERT INTO deletions (entry_id, card_id, oracle_id, card_name, set_code, collector_number, "
+        "finish, condition, language, quantity, location, location_detail, notes, tags, source, "
+        "added_by, added_at, reason, note, deleted_at, deleted_by) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            entry_id,
+            r["card_id"],
+            r.get("oracle_id"),
+            r.get("name") or r.get("card_name") or "",
+            r.get("set_code"),
+            r.get("collector_number"),
+            r["finish"],
+            r["condition"],
+            r["language"],
+            quantity,
+            r.get("location") or "",
+            r.get("location_detail"),
+            r.get("notes"),
+            _tags_string(conn, entry_id) if entry_id else "",
+            r.get("source"),
+            r.get("added_by"),
+            r.get("added_at"),
+            reason,
+            note,
+            db.now_iso(),
+            by,
+        ),
+    )
+    return int(cur.lastrowid)
+
+
+def deletions_log(
+    conn: sqlite3.Connection, *, limit: int = 200, oracle_id: str | None = None,
+    card_id: str | None = None, reason: str | None = None,
+) -> list[dict[str, Any]]:
+    """Every disappearing row, newest first."""
+    where, params = [], []
+    if oracle_id:
+        where.append("oracle_id = ?")
+        params.append(oracle_id)
+    if card_id:
+        where.append("card_id = ?")
+        params.append(card_id)
+    if reason:
+        where.append("reason = ?")
+        params.append(reason)
+    clause = f"WHERE {' AND '.join(where)}" if where else ""
+    params.append(max(1, min(int(limit), 1000)))
+    rows = conn.execute(
+        f"SELECT * FROM deletions {clause} ORDER BY deleted_at DESC, id DESC LIMIT ?", params
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def remove(
+    conn: sqlite3.Connection, entry_id: int, *, by: str | None = None, note: str | None = None
+) -> bool:
+    """Delete a row, keeping a snapshot in the deletions log."""
+    current = get_entry(conn, entry_id)
+    if current is None:
+        return False
     with db.transaction(conn):
+        _log_deletion(conn, current, quantity=current["quantity"], reason="deleted", by=by, note=note)
         cur = conn.execute("DELETE FROM collection_entries WHERE id = ?", (entry_id,))
         _prune_tags(conn)
     return cur.rowcount > 0
@@ -388,6 +474,10 @@ def sell(
         )
         sale_id = int(cur.lastrowid)
         if left == 0:
+            _log_deletion(
+                conn, current, quantity=sellable, reason="sold", by=by,
+                note=note or f"sale {sale_id}",
+            )
             conn.execute("DELETE FROM collection_entries WHERE id = ?", (entry_id,))
             _prune_tags(conn)
         else:

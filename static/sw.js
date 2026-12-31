@@ -3,7 +3,7 @@
 const VERSION = "v1";
 const SHELL = ["/", "/static/styles.css", "/static/app.js", "/static/vendor/htm-preact.module.js",
   "/static/manifest.webmanifest", "/static/icons/icon.svg"];
-const PAGES = ["scan", "collection", "card", "decks", "deck", "import", "settings", "sales"].map((p) => `/static/pages/${p}.js`);
+const PAGES = ["scan", "collection", "card", "decks", "deck", "import", "settings", "sales", "deletions"].map((p) => `/static/pages/${p}.js`);
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(`shell-${VERSION}`).then((c) => c.addAll([...SHELL, ...PAGES])).then(() => self.skipWaiting()));

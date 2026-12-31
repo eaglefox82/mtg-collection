@@ -180,6 +180,22 @@ def tags(conn: sqlite3.Connection = Depends(get_conn), _: Identity = Depends(get
     return {"items": collection.list_tags(conn)}
 
 
+@router.get("/deletions")
+def deletions(
+    limit: int = 200,
+    oracle_id: str | None = None,
+    card_id: str | None = None,
+    reason: str | None = None,
+    conn: sqlite3.Connection = Depends(get_conn),
+    _: Identity = Depends(get_user),
+):
+    """Rows that left the collection, with a snapshot of each — newest first."""
+    items = collection.deletions_log(
+        conn, limit=limit, oracle_id=oracle_id, card_id=card_id, reason=reason
+    )
+    return {"items": items, "rows": len(items), "total": sum(i["quantity"] for i in items)}
+
+
 @router.get("/sales")
 def sales(
     limit: int = 200,
@@ -302,8 +318,11 @@ def sell_entry(
 
 @router.delete("/collection/{entry_id}")
 def delete_entry(
-    entry_id: int, conn: sqlite3.Connection = Depends(get_conn), _: Identity = Depends(get_user)
+    entry_id: int,
+    note: str | None = None,
+    conn: sqlite3.Connection = Depends(get_conn),
+    user: Identity = Depends(get_user),
 ):
-    if not collection.remove(conn, entry_id):
+    if not collection.remove(conn, entry_id, by=user.label, note=note):
         raise HTTPException(status_code=404, detail="No such entry")
     return {"deleted": True}

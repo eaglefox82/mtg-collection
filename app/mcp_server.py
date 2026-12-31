@@ -865,6 +865,53 @@ def build_mcp_server(
         return await run(go)
 
     @server.tool(annotations=READ)
+    async def list_deletions(
+        limit: int = 100,
+        oracle_id: str | None = None,
+        card_id: str | None = None,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        """Rows that have left the collection, newest first, with a full snapshot of each (card,
+        printing, finish, condition, language, location, tags, source) and why: deleted,
+        quantity-zero, merged or sold. Use it to check or reconstruct something that vanished.
+        """
+
+        def go(conn: sqlite3.Connection, rates: Rates) -> dict[str, Any]:
+            items = collection.deletions_log(
+                conn,
+                limit=max(1, min(int(limit), 1000)),
+                oracle_id=oracle_id,
+                card_id=card_id,
+                reason=reason,
+            )
+            return {"items": items, "rows": len(items), "total": sum(i["quantity"] for i in items)}
+
+        return await run(go)
+
+    @server.tool(annotations=DESTRUCTIVE)
+    async def delete_owned_copy(entry_id: int, reason: str) -> dict[str, Any]:
+        """Delete one owned row completely. `reason` is required and recorded in the deletions
+        log with a snapshot of the row. To remove only some copies, use update_owned_copy with
+        quantity; to record a sale, use the sales path instead.
+        """
+
+        def go(conn: sqlite3.Connection, rates: Rates) -> dict[str, Any]:
+            row = collection.get_entry(conn, entry_id)
+            if row is None:
+                raise ToolError(f"No collection entry {entry_id}")
+            snapshot = {
+                "card": row["name"],
+                "set_code": row["set_code"],
+                "collector_number": row["collector_number"],
+                "quantity": row["quantity"],
+            }
+            if not collection.remove(conn, entry_id, by="mcp", note=reason):
+                raise ToolError(f"No collection entry {entry_id}")
+            return {"deleted": True, "entry_id": entry_id, "snapshot": snapshot, "reason": reason}
+
+        return await run(go)
+
+    @server.tool(annotations=READ)
     async def list_sales(
         limit: int = 100, oracle_id: str | None = None, card_id: str | None = None
     ) -> dict[str, Any]:

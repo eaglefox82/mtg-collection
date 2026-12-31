@@ -250,3 +250,41 @@ def test_import_can_file_a_whole_batch(conn):
     filed = [r for r in conn.execute("SELECT location, location_detail FROM collection_entries")]
     assert {r["location"] for r in filed} == {"folder"}
     assert {r["location_detail"] for r in filed} == {"Box 2, red folder"}
+
+def test_deleting_a_row_keeps_a_snapshot(conn):
+    bolt = card_id(conn, "Lightning Bolt", "m10")
+    row = collection.add(conn, card_id=bolt, quantity=2, location="folder",
+                         location_detail="Red folder, page 1", tags=["burn"], notes="mint")
+    assert collection.remove(conn, row["id"], by="brendan", note="duplicate row") is True
+    assert collection.get_entry(conn, row["id"]) is None
+
+    log = collection.deletions_log(conn, oracle_id=row["oracle_id"])
+    assert len(log) == 1
+    snap = log[0]
+    assert (snap["card_name"], snap["set_code"], snap["collector_number"]) == ("Lightning Bolt", "m10", "146")
+    assert (snap["quantity"], snap["finish"], snap["condition"], snap["language"]) == (2, "nonfoil", "NM", "en")
+    assert snap["location"] == "folder" and snap["location_detail"] == "Red folder, page 1"
+    assert snap["tags"] == "burn" and snap["notes"] == "mint"
+    assert snap["reason"] == "deleted" and snap["deleted_by"] == "brendan"
+    assert snap["note"] == "duplicate row" and snap["deleted_at"]
+
+
+def test_every_disappearing_row_is_logged(conn):
+    """quantity-zero, merge and selling out all leave a snapshot, with distinct reasons."""
+    bolt = card_id(conn, "Lightning Bolt", "m10")
+    zeroed = collection.add(conn, card_id=bolt, quantity=2, condition="LP")
+    collection.update(conn, zeroed["id"], quantity=0)  # quantity-zero
+
+    # A foil row folded into an existing non-foil row disappears by merging, not deleting.
+    collection.add(conn, card_id=bolt, quantity=1)
+    foil = collection.add(conn, card_id=bolt, quantity=1, finish="foil", condition="NM")
+    merged = collection.update(conn, foil["id"], finish="nonfoil", condition="NM")
+    assert merged["id"] != foil["id"]
+
+    sold = collection.add(conn, card_id=card_id(conn, "Sol Ring"), quantity=1)
+    collection.sell(conn, sold["id"], 1, by="brendan")  # sold out
+
+    log = collection.deletions_log(conn)
+    assert sorted(x["reason"] for x in log) == ["merged", "quantity-zero", "sold"]
+    merged_snap = next(x for x in log if x["reason"] == "merged")
+    assert merged_snap["finish"] == "foil" and "merged into entry" in (merged_snap["note"] or "")
