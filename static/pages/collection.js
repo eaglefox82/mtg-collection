@@ -85,6 +85,7 @@ export default function CollectionPage({ route }) {
       <button class="btn ${activeFilters ? "primary" : ""}" onClick=${() => setShowFilters(true)}>${icons.filter()} Filters${activeFilters ? ` (${activeFilters})` : ""}</button>
       <a class="btn" href="#/sales">Sales</a>
       <a class="btn" href="#/deletions">Deleted</a>
+      <a class="btn" href="#/build">Build deck</a>
       <select class="input" style="width:auto" value=${sort} onChange=${(e) => setSort(e.target.value)} aria-label="Sort">${SORTS.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select>
       <${Seg} options=${[["list", icons.list()], ["grid", icons.grid()]]} value=${view} onChange=${setView} />
     </div>

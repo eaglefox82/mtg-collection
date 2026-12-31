@@ -259,7 +259,7 @@ export function useAsync(fn, deps) {
 
 // ---- shell --------------------------------------------------------------------------------
 
-const NAV = [["/scan", "Scan", icons.camera], ["/collection", "Collection", icons.cards], ["/decks", "Decks", icons.deck], ["/settings", "More", icons.more]];
+const NAV = [["/scan", "Scan", icons.camera], ["/collection", "Collection", icons.cards], ["/decks", "Decks", icons.deck], ["/build", "Build", icons.bolt], ["/settings", "More", icons.more]];
 
 function Shell() {
   const route = useRoute();
