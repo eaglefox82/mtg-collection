@@ -107,7 +107,8 @@ export default function BuildPage() {
       ${result.shortfall && (result.shortfall.nonland || result.shortfall.lands) ? html`<div class="card pad small">
         <div class="small muted" style="margin-bottom:4px">What the collection cannot cover</div>
         ${result.shortfall.nonland ? html`<div>· ${result.shortfall.nonland} non-land cards short</div>` : null}
-        ${result.shortfall.lands ? html`<div>· ${result.shortfall.lands} lands short — pull basics from your box</div>` : null}
+        ${result.shortfall.lands ? html`<div>· ${result.shortfall.lands} land slots unfilled</div>` : null}
+        ${result.shortfall.basics ? html`<div>· ${result.shortfall.basics} basic land copies short of loose stock — buy basics or move them between decks (the build still works)</div>` : null}
       </div>` : null}
       <div class="row wrap" style="gap:4px">${jobs.map(([k, v]) => html`<span class="chip">${k} ${v}</span>`)}</div>
 
@@ -118,14 +119,19 @@ export default function BuildPage() {
           <div>
             <div class="title">${land.quantity}× ${land.type}</div>
             <div class="sub">
+              <span class="chip">owned ${land.owned}</span>
+              <span class=${"chip " + (land.loose >= land.quantity ? "ok" : land.loose === 0 ? "danger" : "warn")}>loose ${land.loose}</span>
+              ${land.shortfall ? html`<span class="chip danger">${land.shortfall} short</span>` : html`<span class="chip ok">covered</span>`}
               ${land.art
-                ? html`<span class="chip accent">${(land.card.set_code || "").toUpperCase()} ${land.card.collector_number || ""}</span><span class="chip">chosen art</span>`
-                : html`<span class="chip ok">any printing</span>${land.card ? html`<span class="small muted">saved as ${(land.card.set_code || "").toUpperCase()} ${land.card.collector_number || ""}</span>` : html`<span class="chip danger">no printing found</span>`}
+                ? html`<span class="chip accent">${(land.card.set_code || "").toUpperCase()} ${land.card.collector_number || ""} · chosen art</span>`
+                : land.card
+                  ? html`<span class="small muted">saved as ${(land.card.set_code || "").toUpperCase()} ${land.card.collector_number || ""}${land.card.owned_quantity ? ` · you own ${land.card.owned_quantity}` : ""}</span>`
+                  : html`<span class="chip danger">no printing found</span>`}
             </div>
           </div>
           <button class="btn sm" onClick=${() => openArt(land.type)}>Art</button>
         </div>`)}</div>
-        <div class="small muted">Generic types are a count — picked from your box. Choose art only where you care about the set.</div>
+        <div class="small muted">Loose is what is free to sleeve right now: owned minus the copies already in decks. Generic types are a count — picked from your box. Choose art only where you care about the set.</div>
       </div>` : null}
       <div class="card list">
         ${result.deck.map((item) => html`<div class="item" style="grid-template-columns:36px 1fr auto" key=${item.card.id}>

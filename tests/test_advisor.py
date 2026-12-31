@@ -19,6 +19,44 @@ def no_model(monkeypatch):
     monkeypatch.setenv("ADVISOR_LLM", "0")
 
 
+def add_printing(conn: sqlite3.Connection, name: str, set_code: str, collector_number: str) -> str:
+    """A second printing of a card already in the fixtures, in a set they do not carry."""
+    source = conn.execute("SELECT * FROM cards WHERE name = ? LIMIT 1", (name,)).fetchone()
+    conn.execute(
+        "INSERT OR IGNORE INTO sets (code, name, set_type, card_count, digital, updated_at) "
+        "VALUES (?, ?, 'expansion', 1, 0, '2026-01-01T00:00:00Z')",
+        (set_code, set_code.upper()),
+    )
+    new_id = f"{source['id']}-{set_code}"
+    conn.execute(
+        "INSERT INTO cards (id, oracle_id, name, lang, set_code, collector_number, rarity, layout, "
+        "type_line, oracle_text, mana_cost, cmc, colors, color_identity, legalities, finishes, prices, "
+        "legal_formats, paper, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)",
+        (
+            new_id,
+            source["oracle_id"],
+            name,
+            "en",
+            set_code,
+            collector_number,
+            source["rarity"],
+            source["layout"],
+            source["type_line"],
+            source["oracle_text"],
+            source["mana_cost"],
+            source["cmc"],
+            source["colors"],
+            source["color_identity"],
+            source["legalities"],
+            "[]",
+            "{}",
+            " commander ",
+            "2026-01-01T00:00:00Z",
+        ),
+    )
+    return new_id
+
+
 def own(conn: sqlite3.Connection, name: str, quantity: int = 1, set_code: str | None = None):
     return collection.add(conn, card_id=card_id(conn, name, set_code), quantity=quantity)
 
@@ -159,7 +197,12 @@ def test_basic_art_is_honoured_per_land_type(conn, rates):
     # No theme, so the pool spans both colours and the split exercises two land types.
     forest = card_id(conn, "Forest", "mom")
     result = advisor.build(
-        conn, rates, theme="", format_key="commander", colours="GU", use_llm=False,
+        conn,
+        rates,
+        theme="",
+        format_key="commander",
+        colours="GU",
+        use_llm=False,
         basic_art={"Forest": forest},
     )
     by_type = {entry["type"]: entry for entry in result["lands"]}
@@ -266,3 +309,49 @@ def test_llm_health_reports_unreachable_rather_than_raising(monkeypatch):
 
     payload, meta = llm.ask_json("anything")
     assert payload is None and meta["used"] is False and meta["error"]
+
+
+def test_resolve_basic_picks_the_printing_he_owns_most_of(conn, rates):
+    """The old query grouped by oracle, so every Island printing reported the oracle total."""
+    island_a = card_id(conn, "Island")
+    island_b = add_printing(conn, "Island", "spm", "196")
+    collection.add(conn, card_id=island_a, quantity=8)
+    collection.add(conn, card_id=island_b, quantity=38)
+
+    picked = advisor.resolve_basic(conn, rates, "Island")
+    assert picked["id"] == island_b, "the printing with 38 copies wins, not the 8-copy one"
+    assert picked["owned_quantity"] == 38
+
+
+def test_land_rows_report_loose_and_flag_the_shortfall(conn, rates):
+    """29 Swamps with 46 owned and 0 loose must say 29 short — and still build."""
+    island = card_id(conn, "Island")
+    collection.add(conn, card_id=island, quantity=4)  # 4 owned
+    deck_id = decks.create(conn, name="Holds islands", format_key="commander")
+    decks.set_cards(conn, deck_id, [{"card_id": island, "quantity": 4, "role": "main"}])  # all used
+
+    usage = advisor.basic_usage(conn, "Island")
+    assert usage == {"owned": 4, "used": 4, "loose": 0}
+
+    result = advisor.build(conn, rates, theme="", format_key="standard", colours="U", use_llm=False)
+    row = next(e for e in result["lands"] if e["type"] == "Island")
+    assert (row["owned"], row["used"], row["loose"]) == (4, 4, 0)
+    assert row["shortfall"] == row["quantity"], "all of it is short when nothing is loose"
+    assert result["shortfall"]["basics"] >= row["shortfall"]
+    # A shortfall is information: the plan is still complete and the deck can still be created.
+    assert result["counts"]["lands"] == 24
+
+
+def test_partly_loose_lands_report_the_remainder(conn, rates):
+    island = card_id(conn, "Island")
+    collection.add(conn, card_id=island, quantity=5)
+    deck_id = decks.create(conn, name="Holds islands", format_key="commander")
+    decks.set_cards(conn, deck_id, [{"card_id": island, "quantity": 2, "role": "main"}])
+
+    usage = advisor.basic_usage(conn, "Island")
+    assert usage == {"owned": 5, "used": 2, "loose": 3}
+
+    result = advisor.build(conn, rates, theme="", format_key="standard", colours="U", use_llm=False)
+    row = next(e for e in result["lands"] if e["type"] == "Island")
+    assert row["loose"] == 3
+    assert row["shortfall"] == row["quantity"] - 3

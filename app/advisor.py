@@ -20,7 +20,7 @@ import re
 import sqlite3
 from typing import Any
 
-from app import brackets, catalogue, decks, llm, rules, suggest
+from app import availability, brackets, catalogue, decks, llm, rules, suggest
 from app.pricing.fx import Rates
 
 LAND_TARGET = {"commander": 37, "paupercommander": 37}
@@ -403,34 +403,61 @@ BASIC_TYPES = {"W": "Plains", "U": "Island", "B": "Swamp", "R": "Mountain", "G":
 def resolve_basic(
     conn: sqlite3.Connection, rates: Rates, land_type: str, card_id: str | None = None
 ) -> dict[str, Any] | None:
-    """Pick the printing for a basic land: the one asked for, else an owned one, else the newest."""
+    """Pick the printing for a basic land.
+
+    An explicit choice wins. Otherwise it is the printing he owns **the most copies of** — the old
+    query grouped by oracle, so it reported the total for every Swamp (46) against whichever
+    printing SQLite happened to return, when the real answer was 38 of one and 8 of another.
+    """
     if card_id:
         row = conn.execute(
-            "SELECT c.*, s.name AS set_name FROM cards c JOIN sets s ON s.code = c.set_code "
-            "WHERE c.id = ?",
+            "SELECT c.*, s.name AS set_name, COALESCE(("
+            "SELECT SUM(e.quantity) FROM collection_entries e WHERE e.card_id = c.id), 0) AS owned "
+            "FROM cards c JOIN sets s ON s.code = c.set_code WHERE c.id = ?",
             (card_id,),
         ).fetchone()
         if row is not None and row["name"] == land_type:
-            return catalogue.card_view(row, rates)
+            view = catalogue.card_view(row, rates)
+            view["owned_quantity"] = int(row["owned"])
+            return view
     row = conn.execute(
-        "SELECT c.*, s.name AS set_name, SUM(e.quantity) AS owned FROM collection_entries e "
-        "JOIN cards c ON c.id = e.card_id JOIN sets s ON s.code = c.set_code "
-        "WHERE c.name = ? GROUP BY c.oracle_id ORDER BY SUM(e.quantity) DESC, c.released_at DESC "
-        "LIMIT 1",
+        "SELECT c.*, s.name AS set_name, SUM(e.quantity) AS owned "
+        "FROM collection_entries e JOIN cards c ON c.id = e.card_id "
+        "JOIN sets s ON s.code = c.set_code WHERE c.name = ? "
+        "GROUP BY c.id ORDER BY SUM(e.quantity) DESC, c.released_at DESC LIMIT 1",
         (land_type,),
     ).fetchone()
-    owned = int(row["owned"]) if row is not None else 0
     if row is None:
         row = conn.execute(
-            "SELECT c.*, s.name AS set_name FROM cards c JOIN sets s ON s.code = c.set_code "
+            "SELECT c.*, s.name AS set_name, 0 AS owned FROM cards c JOIN sets s ON s.code = c.set_code "
             "WHERE c.name = ? AND c.paper = 1 ORDER BY c.released_at DESC LIMIT 1",
             (land_type,),
         ).fetchone()
     if row is None:
         return None
     view = catalogue.card_view(row, rates)
-    view["owned_quantity"] = owned
+    view["owned_quantity"] = int(row["owned"])
     return view
+
+
+def basic_usage(conn: sqlite3.Connection, land_type: str) -> dict[str, int]:
+    """Owned / used / loose across every printing of one basic type.
+
+    A new deck needs **loose** copies: a Swamp sleeved in a deck is not available to a second one,
+    which is why 46 owned can still mean 0 loose.
+    """
+    oracle_ids = [
+        r["oracle_id"]
+        for r in conn.execute(
+            "SELECT DISTINCT c.oracle_id FROM cards c WHERE c.name = ? AND c.oracle_id IS NOT NULL",
+            (land_type,),
+        )
+    ]
+    totals = {"owned": 0, "used": 0, "loose": 0}
+    for slot in availability.usage(conn, oracle_ids).values():
+        for key in totals:
+            totals[key] += int(slot[key])
+    return totals
 
 
 def _pips(cards: list[dict[str, Any]]) -> dict[str, float]:
@@ -457,12 +484,20 @@ def _land_plan(
     weights = _pips(spells)
     if colours == ["C"]:
         colours, weights = ["C"], {"C": 1.0}
-    total = sum(weights.get(ch, 0.0) for ch in colours) or 1.0
-    raw = {ch: slots * weights.get(ch, 0.0) / total for ch in colours}
-    counts = {ch: int(raw[ch]) for ch in colours}
-    short = max(0, slots - sum(counts.values()))
-    for ch in sorted(colours, key=lambda c: raw[c] - int(raw[c]), reverse=True)[:short]:
-        counts[ch] += 1
+    weight_total = sum(weights.get(ch, 0.0) for ch in colours)
+    if weight_total <= 0:
+        # Nothing to go on (no spells, or only colourless ones): split the base evenly.
+        base, extra = divmod(slots, len(colours))
+        counts = {
+            ch: base + (1 if index < extra else 0) for index, ch in enumerate(colours)
+        }
+    else:
+        raw = {ch: slots * weights.get(ch, 0.0) / weight_total for ch in colours}
+        counts = {ch: int(raw[ch]) for ch in colours}
+        # Leftovers follow the largest fractional parts, cycling when there are more than colours.
+        order = sorted(colours, key=lambda c: raw[c] - int(raw[c]), reverse=True)
+        for index in range(max(0, slots - sum(counts.values()))):
+            counts[order[index % len(order)]] += 1
 
     plan: list[dict[str, Any]] = []
     for ch in colours:
@@ -472,6 +507,7 @@ def _land_plan(
         land_type = BASIC_TYPES.get(ch, "Wastes")
         chosen = (art or {}).get(land_type) or (art or {}).get(ch)
         printing = resolve_basic(conn, rates, land_type, chosen)
+        usage = basic_usage(conn, land_type)
         plan.append(
             {
                 "type": land_type,
@@ -480,6 +516,12 @@ def _land_plan(
                 "art": chosen,
                 "card": printing,
                 "generic": chosen is None,
+                "owned": usage["owned"],
+                "used": usage["used"],
+                # A new deck can only sleeve what is loose; owned-but-sleeved is not available.
+                "loose": usage["loose"],
+                # Informational, never a blocker: he can buy basics or move them between decks.
+                "shortfall": max(0, qty - usage["loose"]),
             }
         )
     return plan
@@ -609,7 +651,10 @@ def build(
         item
         for item in pool
         # An empty identity means "no colour choice made" (60-card formats), not "colourless only".
-        if (not identity or all(ch in identity for ch in _identity(item["card"].get("color_identity"))))
+        if (
+            not identity
+            or all(ch in identity for ch in _identity(item["card"].get("color_identity")))
+        )
         and item["card"]["oracle_id"] != (commander or {}).get("oracle_id")
     ]
 
@@ -724,6 +769,7 @@ def build(
         "shortfall": {
             "nonland": max(0, nonland_need - sum(counts.values())),
             "lands": max(0, land_target - land_taken),
+            "basics": sum(entry["shortfall"] for entry in land_plan),
         },
         "complete": total == need and sum(counts.values()) >= nonland_need,
         "pool": {"considered": len(pool), "spells": len(spells), "lands": len(lands)},
