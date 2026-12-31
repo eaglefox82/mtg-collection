@@ -1,6 +1,6 @@
 // App shell only. Every API call goes to the network; card images are cached
 // opportunistically so the collection scrolls without refetching Scryfall.
-const VERSION = "v1";
+const VERSION = "v2";
 const SHELL = ["/", "/static/styles.css", "/static/app.js", "/static/vendor/htm-preact.module.js",
   "/static/manifest.webmanifest", "/static/icons/icon.svg"];
 const PAGES = ["scan", "collection", "card", "decks", "deck", "import", "settings", "sales", "deletions", "build"].map((p) => `/static/pages/${p}.js`);

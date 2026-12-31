@@ -120,6 +120,23 @@ def create_app(settings: Settings | None = None, *, run_scheduler: bool = True) 
     async def not_found(request: Request, exc: Exception) -> JSONResponse:
         return JSONResponse({"detail": "Not found"}, status_code=404)
 
+    @app.middleware("http")
+    async def revalidate_code(request: Request, call_next):
+        """Never let a browser hold a stale app shell.
+
+        The UI is a pure client-side app: an old app.js keeps running old routes and old buttons
+        until it is thrown away, which looks exactly like a missing feature. Code is revalidated on
+        every load; images and vendored libraries may still be cached hard.
+        """
+        response = await call_next(request)
+        path = request.url.path
+        if path in ("/", "/sw.js") or path.endswith((".js", ".html", ".webmanifest")):
+            if not path.startswith("/static/vendor/") and not path.startswith("/static/icons/"):
+                response.headers["Cache-Control"] = "no-cache, must-revalidate"
+        elif path.startswith("/static/"):
+            response.headers.setdefault("Cache-Control", "public, max-age=604800")
+        return response
+
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
         index = STATIC_DIR / "index.html"
