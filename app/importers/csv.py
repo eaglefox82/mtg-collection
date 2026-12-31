@@ -383,8 +383,15 @@ def preview(rows: list[ImportRow], fmt: str, limit: int = 50) -> dict[str, Any]:
 
 
 def apply(
-    conn: sqlite3.Connection, rows: list[ImportRow], fmt: str, added_by: str | None = None
+    conn: sqlite3.Connection,
+    rows: list[ImportRow],
+    fmt: str,
+    added_by: str | None = None,
+    *,
+    location: str = "",
+    location_detail: str | None = None,
 ) -> dict[str, int]:
+    """Write resolved rows. ``location``/``location_detail`` file the whole batch at once."""
     added = 0
     copies = 0
     for r in rows:
@@ -400,6 +407,8 @@ def apply(
             tags=r.tags or None,
             source=f"import:{fmt}",
             added_by=added_by,
+            location=location,
+            location_detail=location_detail,
         )
         added += 1
         copies += r.quantity

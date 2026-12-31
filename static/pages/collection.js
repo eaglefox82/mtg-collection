@@ -47,7 +47,10 @@ export default function CollectionPage({ route }) {
   const [locPicker, setLocPicker] = useState(null);
   const setLocation = async (entry, location) => {
     try {
-      await api.patch(`/api/v1/collection/${entry.id}`, { location });
+      await api.patch(`/api/v1/collection/${entry.id}`, {
+        location,
+        location_detail: (entry.location_detail || "") || null,
+      });
       toast(location ? `Filed as ${location}` : "Location cleared", "ok");
       setLocPicker(null);
       refresh();
@@ -80,6 +83,7 @@ export default function CollectionPage({ route }) {
     <div class="toolbar">
       <div class="grow"><input class="input" type="search" placeholder="Search your collection" value=${q} onInput=${(e) => setQ(e.target.value)} /></div>
       <button class="btn ${activeFilters ? "primary" : ""}" onClick=${() => setShowFilters(true)}>${icons.filter()} Filters${activeFilters ? ` (${activeFilters})` : ""}</button>
+      <a class="btn" href="#/sales">Sales</a>
       <select class="input" style="width:auto" value=${sort} onChange=${(e) => setSort(e.target.value)} aria-label="Sort">${SORTS.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select>
       <${Seg} options=${[["list", icons.list()], ["grid", icons.grid()]]} value=${view} onChange=${setView} />
     </div>
@@ -137,6 +141,10 @@ export default function CollectionPage({ route }) {
     <${Sheet} open=${!!locPicker} onClose=${() => setLocPicker(null)} title=${locPicker ? `Where is ${locPicker.card.name} filed?` : "Location"}>
       ${locPicker ? html`<div class="stack">
         <div class="small muted">Copies of this printing, finish and condition. Filing is per copy.</div>
+        <div class="row"><input class="input" placeholder="Detail, e.g. Red folder, page 1" value=${locPicker.location_detail || ""}
+          onInput=${(ev) => setLocPicker({ ...locPicker, location_detail: ev.target.value })}
+          onKeyDown=${(ev) => ev.key === "Enter" && setLocation(locPicker, locPicker.location)}
+          onBlur=${() => setLocation(locPicker, locPicker.location)} /></div>
         <div class="card list">
           ${[["", "Not recorded"], ["folder", "Folder"], ["binder", "Binder"], ["box", "Box"], ["trade", "Trade pile"]].map(([value, label]) => html`<button type="button" class="item" key=${value || "none"}
             style="grid-template-columns:1fr auto;border:0;background:none;text-align:left"

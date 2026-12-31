@@ -357,11 +357,14 @@ def build_mcp_server(
         return await run(go)
 
     @server.tool(annotations=WRITE)
-    async def import_collection(csv_text: str, dry_run: bool = True) -> dict[str, Any]:
+    async def import_collection(
+        csv_text: str, dry_run: bool = True, location: str = "", location_detail: str | None = None
+    ) -> dict[str, Any]:
         """Load a CSV of owned cards (ManaBox, Moxfield, Deckbox, Archidekt, TCGplayer,
         Dragon Shield, MTGGoldfish or generic). Returns the preview: rows, how many resolved,
         problems, sample rows. dry_run is true by default — nothing is written until it is
-        false, so show Brendan the preview and let him decide.
+        false, so show Brendan the preview and let him decide. location (folder/binder/box/trade)
+        and location_detail (free text such as "Red folder, page 1") file the whole batch at once.
         """
 
         def go(conn: sqlite3.Connection, rates: Rates) -> dict[str, Any]:
@@ -392,7 +395,14 @@ def build_mcp_server(
                     "Fix them or drop them, then call again."
                 )
             else:
-                out["applied"] = csv_import.apply(conn, rows, fmt, added_by="mcp")
+                out["applied"] = csv_import.apply(
+                    conn,
+                    rows,
+                    fmt,
+                    added_by="mcp",
+                    location=location,
+                    location_detail=location_detail,
+                )
                 out["dry_run"] = False
             return out
 
@@ -434,6 +444,7 @@ def build_mcp_server(
                         tags=item.get("tags") or None,
                         source="mcp",
                         location=item.get("location") or "",
+                        location_detail=item.get("location_detail"),
                     )
                 except (ToolError, collection.CollectionError) as exc:
                     failed.append({"item": item, "error": str(exc)})
@@ -454,18 +465,23 @@ def build_mcp_server(
         condition: str | None = None,
         language: str | None = None,
         location: str | None = None,
+        location_detail: str | None = None,
         notes: str | None = None,
         tags: list[str] | None = None,
     ) -> dict[str, Any]:
         """Edit one owned row: which printing, quantity, finish, condition, language, location
-        ('' clears it, or folder/binder/box/trade), notes and tags. Only the arguments you pass
-        change, except tags, which replace the whole set when given. Changing printing merges
-        into an existing row for that printing when one is already there. Find entry_id with
-        search_collection.
+        ('' clears it, or folder/binder/box/trade), location_detail (free text, e.g. "Red
+        folder, page 1"), notes and tags. Only the arguments you pass change, except tags,
+        which replace the whole set when given.
+
+        quantity means two things: alongside set_code/collector_number it is how many copies
+        move to the new printing (so one copy can be re-homed and the rest left where they
+        are); on its own it sets the row's quantity. Find entry_id with search_collection.
         """
 
         def go(conn: sqlite3.Connection, rates: Rates) -> dict[str, Any]:
             target_id = entry_id  # closure-local: never rebind the parameter inside go()
+            move_qty = quantity if (set_code and collector_number) else None
             if collection.get_entry(conn, target_id) is None:
                 raise ToolError(f"No collection entry {target_id}")
             if set_code or collector_number:
@@ -475,7 +491,9 @@ def build_mcp_server(
                 if target is None:
                     raise ToolError(f"No printing {set_code} {collector_number}")
                 try:
-                    row = collection.change_printing(conn, target_id, target["id"])
+                    row = collection.change_printing(
+                        conn, target_id, target["id"], quantity=move_qty
+                    )
                 except collection.CollectionError as exc:
                     raise ToolError(str(exc)) from exc
                 target_id = int(row["id"]) if row else target_id
@@ -483,11 +501,13 @@ def build_mcp_server(
                 row = collection.update(
                     conn,
                     target_id,
-                    quantity=quantity,
+                    # quantity is spent on the move when a printing was given
+                    quantity=None if move_qty is not None else quantity,
                     finish=finish,
                     condition=condition,
                     language=language,
                     location=location,
+                    location_detail=location_detail,
                     notes=notes,
                     tags=tags,
                 )
@@ -502,10 +522,12 @@ def build_mcp_server(
 
     @server.tool(annotations=WRITE)
     async def change_entry_printing(
-        entry_id: int, set_code: str, collector_number: str
+        entry_id: int, set_code: str, collector_number: str, quantity: int | None = None
     ) -> dict[str, Any]:
-        """Point an owned row at a different printing of the same card — how a wrong printing
-        gets corrected without touching quantities. Use search_collection to find the entry id.
+        """Point copies at a different printing of the same card — how a wrong printing gets
+        corrected. quantity moves only that many copies and leaves the rest on the old printing,
+        so one copy can change without disturbing copies used elsewhere; omit it to move the
+        whole row. Use search_collection to find the entry id.
         """
 
         def go(conn: sqlite3.Connection, rates: Rates) -> dict[str, Any]:
@@ -513,7 +535,7 @@ def build_mcp_server(
             if target is None:
                 raise ToolError(f"No printing {set_code} {collector_number}")
             try:
-                row = collection.change_printing(conn, entry_id, target["id"])
+                row = collection.change_printing(conn, entry_id, target["id"], quantity=quantity)
             except collection.CollectionError as exc:
                 raise ToolError(str(exc)) from exc
             if row is None:
@@ -839,6 +861,27 @@ def build_mcp_server(
                 include_used=include_used,
                 limit=max(1, min(int(limit), 200)),
             )
+
+        return await run(go)
+
+    @server.tool(annotations=READ)
+    async def list_sales(
+        limit: int = 100, oracle_id: str | None = None, card_id: str | None = None
+    ) -> dict[str, Any]:
+        """The sales log, newest first: what was sold (card, printing, finish, condition,
+        language, where it was filed), how many, when and by whom. Rows survive after the last
+        copy has left the collection, so history is never lost by selling out.
+        """
+
+        def go(conn: sqlite3.Connection, rates: Rates) -> dict[str, Any]:
+            items = collection.sales_log(
+                conn, limit=max(1, min(int(limit), 1000)), oracle_id=oracle_id, card_id=card_id
+            )
+            return {
+                "items": items,
+                "sales": len(items),
+                "total": sum(i["quantity"] for i in items),
+            }
 
         return await run(go)
 

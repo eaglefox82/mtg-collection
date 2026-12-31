@@ -62,6 +62,7 @@ function Toasts() {
 const ROUTES = [
   ["scan", /^\/scan$/],
   ["collection", /^\/collection$/],
+  ["sales", /^\/sales$/],
   ["card", /^\/cards\/([^/]+)$/],
   ["decks", /^\/decks$/],
   ["deck", /^\/decks\/(\d+)$/],

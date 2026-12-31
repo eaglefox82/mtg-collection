@@ -27,6 +27,7 @@ class EntryCreate(BaseModel):
     notes: str | None = None
     tags: list[str] | None = None
     location: str = ""
+    location_detail: str | None = None
 
 
 class EntryUpdate(BaseModel):
@@ -37,10 +38,12 @@ class EntryUpdate(BaseModel):
     notes: str | None = None
     tags: list[str] | None = None
     location: str | None = None
+    location_detail: str | None = None
 
 
 class SaleRequest(BaseModel):
     quantity: int = Field(1, ge=1, le=10000)
+    note: str | None = None
 
 
 @router.get("/collection")
@@ -177,6 +180,23 @@ def tags(conn: sqlite3.Connection = Depends(get_conn), _: Identity = Depends(get
     return {"items": collection.list_tags(conn)}
 
 
+@router.get("/sales")
+def sales(
+    limit: int = 200,
+    oracle_id: str | None = None,
+    card_id: str | None = None,
+    conn: sqlite3.Connection = Depends(get_conn),
+    _: Identity = Depends(get_user),
+):
+    """Every recorded sale, newest first — kept even after the last copy left the collection."""
+    items = collection.sales_log(conn, limit=limit, oracle_id=oracle_id, card_id=card_id)
+    return {
+        "items": items,
+        "total": sum(i["quantity"] for i in items),
+        "sales": len(items),
+    }
+
+
 @router.get("/collection/{entry_id}")
 def get_entry(
     entry_id: int,
@@ -264,17 +284,20 @@ def sell_entry(
     body: SaleRequest,
     conn: sqlite3.Connection = Depends(get_conn),
     rates: Rates = Depends(get_rates),
-    _: Identity = Depends(get_user),
+    user: Identity = Depends(get_user),
 ):
-    """Record copies as sold: they leave the collection; the rest of the row stays."""
-    if collection.get_entry(conn, entry_id) is None:
+    """Record copies as sold: they leave the collection and land in the sales log."""
+    result = collection.sell(conn, entry_id, body.quantity, by=user.label, note=body.note)
+    if result is None:
         raise HTTPException(status_code=404, detail="No such entry")
-    row = collection.sell(conn, entry_id, body.quantity)
+    row = result["entry"]
     if row is None:
-        return {"sold": body.quantity, "deleted": True}
-    return collection.entry_view(
+        return {"sold": result["quantity"], "deleted": True, "sale_id": result["sale_id"]}
+    view = collection.entry_view(
         row, rates, availability_usage(conn, [row["oracle_id"]]).get(row["oracle_id"])
     )
+    view["sale_id"] = result["sale_id"]
+    return view
 
 
 @router.delete("/collection/{entry_id}")

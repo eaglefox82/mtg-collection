@@ -85,6 +85,7 @@ def entry_view(
         "quantity": r["quantity"],
         "owned_quantity": int(slot.get("owned", 0)) if usage is not None else None,
         "location": r.get("location") or "",
+        "location_detail": r.get("location_detail") or "",
         "sold_at": r.get("sold_at"),
         "sold_quantity": int(r.get("sold_quantity") or 0),
         "used_quantity": int(slot.get("used", 0)),
@@ -130,6 +131,7 @@ def add(
     source: str = "manual",
     added_by: str | None = None,
     location: str = "",
+    location_detail: str | None = None,
 ) -> sqlite3.Row:
     """Add copies. Merges into the matching row and returns it."""
     _validate(finish, condition, quantity)
@@ -156,7 +158,8 @@ def add(
         else:
             cur = conn.execute(
                 "INSERT INTO collection_entries (card_id, finish, condition, language, quantity, notes, "
-                "source, added_by, added_at, updated_at, location) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "source, added_by, added_at, updated_at, location, location_detail) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     card_id,
                     finish,
@@ -169,6 +172,7 @@ def add(
                     now,
                     now,
                     location,
+                    (location_detail or None),
                 ),
             )
             entry_id = int(cur.lastrowid)
@@ -190,6 +194,7 @@ def update(
     notes: str | None = None,
     tags: list[str] | None = None,
     location: str | None = None,
+    location_detail: str | None = None,
 ) -> sqlite3.Row | None:
     """Update an entry. Quantity 0 deletes it. Returns the (possibly merged) row or None."""
     current = get_entry(conn, entry_id)
@@ -199,6 +204,9 @@ def update(
     new_condition = condition or current["condition"]
     new_language = (language or current["language"]).lower()
     new_location = current["location"] if location is None else _check_location(location)
+    new_detail = (
+        current["location_detail"] if location_detail is None else (location_detail or None)
+    )
     new_quantity = current["quantity"] if quantity is None else quantity
     _validate(new_finish, new_condition, new_quantity)
     now = db.now_iso()
@@ -222,7 +230,7 @@ def update(
         else:
             conn.execute(
                 "UPDATE collection_entries SET quantity = ?, finish = ?, condition = ?, language = ?, "
-                "notes = ?, updated_at = ?, location = ? WHERE id = ?",
+                "notes = ?, updated_at = ?, location = ?, location_detail = ? WHERE id = ?",
                 (
                     new_quantity,
                     new_finish,
@@ -231,6 +239,7 @@ def update(
                     current["notes"] if notes is None else notes,
                     now,
                     new_location,
+                    new_detail,
                     entry_id,
                 ),
             )
@@ -246,11 +255,17 @@ def remove(conn: sqlite3.Connection, entry_id: int) -> bool:
     return cur.rowcount > 0
 
 
-def change_printing(conn: sqlite3.Connection, entry_id: int, card_id: str) -> sqlite3.Row | None:
-    """Re-point an owned row at another printing of the *same card*, merging if that row exists.
+def change_printing(
+    conn: sqlite3.Connection, entry_id: int, card_id: str, quantity: int | None = None
+) -> sqlite3.Row | None:
+    """Point copies of an owned row at another printing of the *same card*.
 
-    This is how a wrong printing gets corrected without touching quantities: the copies keep
-    their finish, condition, language, tags and sale history.
+    ``quantity`` moves only that many copies and leaves the rest of the row on the old
+    printing — so one copy of a card can be re-homed without disturbing the others (and
+    without touching a deck that still points at the old printing). ``quantity=None``
+    moves the whole row. Copies keep finish, condition, language, tags and sale history;
+    if a row for the target printing already exists with the same finish/condition/language,
+    the moved copies merge into it.
     """
     current = get_entry(conn, entry_id)
     if current is None:
@@ -262,37 +277,84 @@ def change_printing(conn: sqlite3.Connection, entry_id: int, card_id: str) -> sq
         raise CollectionError(f"Unknown paper card id {card_id}")
     if target["oracle_id"] != current["oracle_id"]:
         raise CollectionError("the target printing is a different card")
+    move = (
+        current["quantity"] if quantity is None else max(1, min(int(quantity), current["quantity"]))
+    )
     if target["id"] == current["card_id"]:
         return current
     now = db.now_iso()
     with db.transaction(conn):
         clash = conn.execute(
-            "SELECT id, quantity FROM collection_entries WHERE card_id = ? AND finish = ? "
+            "SELECT id FROM collection_entries WHERE card_id = ? AND finish = ? "
             "AND condition = ? AND language = ? AND id != ?",
             (card_id, current["finish"], current["condition"], current["language"], entry_id),
         ).fetchone()
-        if clash:
+        if clash and move >= current["quantity"]:
             conn.execute(
                 "UPDATE collection_entries SET quantity = quantity + ?, updated_at = ? WHERE id = ?",
-                (current["quantity"], now, clash["id"]),
+                (move, now, clash["id"]),
             )
             conn.execute("DELETE FROM collection_entries WHERE id = ?", (entry_id,))
             _prune_tags(conn)
             entry_id = clash["id"]
-        else:
+        elif clash:
+            # Split: the moved copies join the existing row, the rest stay put.
+            conn.execute(
+                "UPDATE collection_entries SET quantity = quantity + ?, updated_at = ? WHERE id = ?",
+                (move, now, clash["id"]),
+            )
+            conn.execute(
+                "UPDATE collection_entries SET quantity = quantity - ?, updated_at = ? WHERE id = ?",
+                (move, now, entry_id),
+            )
+            entry_id = int(clash["id"])
+        elif move >= current["quantity"]:
             conn.execute(
                 "UPDATE collection_entries SET card_id = ?, updated_at = ? WHERE id = ?",
                 (card_id, now, entry_id),
             )
+        else:
+            # No target row yet and only some copies move: shrink the source, open a new row.
+            conn.execute(
+                "UPDATE collection_entries SET quantity = quantity - ?, updated_at = ? WHERE id = ?",
+                (move, now, entry_id),
+            )
+            cur = conn.execute(
+                "INSERT INTO collection_entries (card_id, finish, condition, language, quantity, "
+                "notes, source, added_by, added_at, updated_at, location, location_detail) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    card_id,
+                    current["finish"],
+                    current["condition"],
+                    current["language"],
+                    move,
+                    current["notes"],
+                    current["source"],
+                    current["added_by"],
+                    now,
+                    now,
+                    current["location"] or "",
+                    current["location_detail"],
+                ),
+            )
+            entry_id = int(cur.lastrowid)
     return get_entry(conn, entry_id)
 
 
-def sell(conn: sqlite3.Connection, entry_id: int, quantity: int = 1) -> sqlite3.Row | None:
-    """Remove copies as *sold* (not a correction): decrements the row and stamps the sale.
+def sell(
+    conn: sqlite3.Connection,
+    entry_id: int,
+    quantity: int = 1,
+    *,
+    by: str | None = None,
+    note: str | None = None,
+) -> dict[str, Any] | None:
+    """Record copies as *sold*: they leave the collection and a row is written to ``sales``.
 
-    Returns the surviving row, or None when the last copy has gone and the row was deleted.
-    Sale history survives on the row for whatever copies are left; a fully sold row is gone
-    and the audit trail lives in the issue/log that recorded the sale.
+    Returns ``{"entry": row or None, "sale_id": int, "quantity": int}``, or None when the
+    entry does not exist. The sales log keeps the record even when the last copy goes and the
+    collection row is deleted.
     """
     current = get_entry(conn, entry_id)
     if current is None:
@@ -303,16 +365,65 @@ def sell(conn: sqlite3.Connection, entry_id: int, quantity: int = 1) -> sqlite3.
     now = db.now_iso()
     left = current["quantity"] - sellable
     with db.transaction(conn):
+        cur = conn.execute(
+            "INSERT INTO sales (card_id, oracle_id, card_name, set_code, collector_number, finish, "
+            "condition, language, location, location_detail, quantity, sold_at, sold_by, note) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                current["card_id"],
+                current["oracle_id"],
+                current["name"],
+                current["set_code"],
+                current["collector_number"],
+                current["finish"],
+                current["condition"],
+                current["language"],
+                current["location"],
+                current["location_detail"],
+                sellable,
+                now,
+                by,
+                note,
+            ),
+        )
+        sale_id = int(cur.lastrowid)
         if left == 0:
             conn.execute("DELETE FROM collection_entries WHERE id = ?", (entry_id,))
             _prune_tags(conn)
-            return None
-        conn.execute(
-            "UPDATE collection_entries SET quantity = ?, updated_at = ?, sold_at = ?, "
-            "sold_quantity = COALESCE(sold_quantity, 0) + ? WHERE id = ?",
-            (left, now, now, sellable, entry_id),
-        )
-    return get_entry(conn, entry_id)
+        else:
+            conn.execute(
+                "UPDATE collection_entries SET quantity = ?, updated_at = ?, sold_at = ?, "
+                "sold_quantity = COALESCE(sold_quantity, 0) + ? WHERE id = ?",
+                (left, now, now, sellable, entry_id),
+            )
+    return {
+        "entry": get_entry(conn, entry_id) if left else None,
+        "sale_id": sale_id,
+        "quantity": sellable,
+    }
+
+
+def sales_log(
+    conn: sqlite3.Connection,
+    *,
+    limit: int = 100,
+    oracle_id: str | None = None,
+    card_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Most recent sales first. Rows outlive the collection entries they came from."""
+    where, params = [], []
+    if oracle_id:
+        where.append("oracle_id = ?")
+        params.append(oracle_id)
+    if card_id:
+        where.append("card_id = ?")
+        params.append(card_id)
+    clause = f"WHERE {' AND '.join(where)}" if where else ""
+    params.append(max(1, min(int(limit), 1000)))
+    rows = conn.execute(
+        f"SELECT * FROM sales {clause} ORDER BY sold_at DESC, id DESC LIMIT ?", params
+    ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def _set_tags(conn: sqlite3.Connection, entry_id: int, tags: list[str], replace: bool) -> None:

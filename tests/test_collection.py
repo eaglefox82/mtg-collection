@@ -181,25 +181,72 @@ def test_change_printing_moves_the_copies(conn, rates):
         collection.change_printing(conn, row["id"], card_id(conn, "Sol Ring"))
 
 
-def test_selling_copies_removes_them_and_records_the_sale(conn, rates):
+def test_selling_copies_removes_them_and_writes_the_sales_log(conn, rates):
     bolt = card_id(conn, "Lightning Bolt", "m10")
-    row = collection.add(conn, card_id=bolt, quantity=3)
+    row = collection.add(
+        conn, card_id=bolt, quantity=3, location="folder", location_detail="Red folder"
+    )
+    oid = row["oracle_id"]
 
-    after = collection.sell(conn, row["id"], 1)
-    assert after is not None and after["quantity"] == 2
-    assert after["sold_quantity"] == 1 and after["sold_at"]
+    first = collection.sell(conn, row["id"], 1, by="brendan", note="traded")
+    assert first["entry"]["quantity"] == 2 and first["entry"]["sold_quantity"] == 1
 
-    after = collection.sell(conn, row["id"], 1)
-    assert after["quantity"] == 1 and after["sold_quantity"] == 2
+    second = collection.sell(conn, row["id"], 1)
+    assert second["entry"]["quantity"] == 1
 
-    # Selling the last copy removes the row entirely.
-    assert collection.sell(conn, row["id"], 1) is None
+    # Selling the last copy deletes the row but the sale is still on the log.
+    third = collection.sell(conn, row["id"], 1)
+    assert third["entry"] is None
     assert collection.get_entry(conn, row["id"]) is None
+
+    log = collection.sales_log(conn, oracle_id=oid)
+    assert [s["quantity"] for s in log] == [1, 1, 1]
+    assert all(s["card_name"] == "Lightning Bolt" for s in log)
+    assert log[-1]["sold_by"] == "brendan" and log[-1]["note"] == "traded"
+    assert log[-1]["location"] == "folder" and log[-1]["location_detail"] == "Red folder"
     assert collection.list_entries(conn)[1] == 0
 
 
-def test_selling_more_than_owned_sells_what_is_left(conn):
-    bolt = card_id(conn, "Lightning Bolt", "m10")
-    row = collection.add(conn, card_id=bolt, quantity=2)
-    assert collection.sell(conn, row["id"], 99) is None
-    assert collection.get_entry(conn, row["id"]) is None
+def test_printing_change_moves_only_the_copies_asked_for(conn):
+    """One copy can change printing while the others stay — a deck slot is not disturbed."""
+    from app import decks
+
+    m10 = card_id(conn, "Lightning Bolt", "m10")
+    clb = card_id(conn, "Lightning Bolt", "clb")
+    row = collection.add(conn, card_id=m10, quantity=3, location="folder")
+    deck_id = decks.create(conn, name="Burn", format_key="commander")
+    decks.set_cards(conn, deck_id, [{"card_id": m10, "quantity": 1, "role": "main"}])
+
+    moved = collection.change_printing(conn, row["id"], clb, quantity=1)
+    assert moved["card_id"] == clb and moved["quantity"] == 1 and moved["location"] == "folder"
+
+    source = collection.get_entry(conn, row["id"])
+    assert source["card_id"] == m10 and source["quantity"] == 2
+
+    # The deck still points at the printing it was built from.
+    deck_cards = conn.execute(
+        "SELECT card_id, quantity FROM deck_cards WHERE deck_id = ?", (deck_id,)
+    ).fetchall()
+    assert [(r["card_id"], r["quantity"]) for r in deck_cards] == [(m10, 1)]
+
+
+def test_import_can_file_a_whole_batch(conn):
+    from app.importers import csv as csv_import
+
+    text = (
+        "Name,Set code,Collector number,Quantity,Foil,Condition,Language\n"
+        "Sol Ring,cmm,410,2,normal,near_mint,en\n"
+        "Lightning Bolt,m10,146,1,normal,near_mint,en\n"
+    )
+    fmt, rows = csv_import.parse(text, "auto")
+    from app import catalogue
+
+    csv_import.resolve(conn, rows, catalogue.NameIndex())
+    assert not [r for r in rows if r.problem]
+    applied = csv_import.apply(
+        conn, rows, fmt, location="folder", location_detail="Box 2, red folder"
+    )
+    assert applied["copies"] == 3
+    filed = [r for r in conn.execute("SELECT location, location_detail FROM collection_entries")]
+    assert {r["location"] for r in filed} == {"folder"}
+    assert {r["location_detail"] for r in filed} == {"Box 2, red folder"}

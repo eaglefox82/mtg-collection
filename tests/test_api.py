@@ -183,12 +183,19 @@ def test_location_and_sell_endpoints(client, conn):
     assert client.get("/api/v1/collection", params={"location": "folder"}).json()["total"] == 1
     assert client.get("/api/v1/collection", params={"location": "none"}).json()["total"] == 0
 
-    sold = client.post(f"/api/v1/collection/{entry['id']}/sell", json={"quantity": 1}).json()
-    assert sold["quantity"] == 1 and sold["sold_quantity"] == 1
+    sold = client.post(
+        f"/api/v1/collection/{entry['id']}/sell", json={"quantity": 1, "note": "sold at FNM"}
+    ).json()
+    assert sold["quantity"] == 1 and sold["sold_quantity"] == 1 and sold["sale_id"]
 
     gone = client.post(f"/api/v1/collection/{entry['id']}/sell", json={"quantity": 1}).json()
-    assert gone == {"sold": 1, "deleted": True}
+    assert gone["deleted"] is True and gone["sold"] == 1
     assert client.get("/api/v1/collection").json()["total"] == 0
+
+    log = client.get("/api/v1/sales").json()
+    assert log["sales"] == 2 and log["total"] == 2
+    assert log["items"][0]["card_name"] == "Lightning Bolt"
+    assert log["items"][-1]["note"] == "sold at FNM"
 
 
 def test_suggestion_exclusion_endpoints(client, conn):
