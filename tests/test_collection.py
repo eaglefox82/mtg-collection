@@ -85,3 +85,29 @@ def test_export_csv_round_trips_through_importer(conn):
     assert (
         parsed[0].card_id == card_id(conn, "Lightning Bolt", "m10") and parsed[0].condition == "LP"
     )
+
+
+def test_sort_by_aud_price(conn):
+    """Price sorting uses the AUD figure the screen shows, not raw USD/EUR."""
+    bolt = card_id(conn, "Lightning Bolt", "m10")
+    forest = card_id(conn, "Forest")
+    counter = card_id(conn, "Counterspell")
+    collection.add(conn, card_id=bolt, quantity=1)
+    collection.add(conn, card_id=forest, quantity=1)
+    collection.add(conn, card_id=counter, quantity=2)
+    # Forest is priced only in EUR: 10 EUR x 1.6 = 16 AUD, dearer than anything in USD here.
+    conn.execute("UPDATE cards SET usd = NULL, eur = '10.00' WHERE id = ?", (forest,))
+    conn.commit()
+
+    rows, _ = collection.list_entries(conn, sort="price", per_page=10)
+    assert [r["name"] for r in rows][0] == "Forest"
+
+    # Value sorts by copies x AUD price, so 10 x 1.6 outranks 1 x 16.
+    conn.execute("UPDATE collection_entries SET quantity = 10 WHERE card_id = ?", (forest,))
+    conn.commit()
+    rows, _ = collection.list_entries(conn, sort="value", per_page=10)
+    assert [r["name"] for r in rows][0] == "Forest"
+
+    # An unknown sort still falls back to name order rather than erroring.
+    rows, _ = collection.list_entries(conn, sort="nonsense", per_page=10)
+    assert [r["name"] for r in rows] == sorted(r["name"] for r in rows)

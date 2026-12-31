@@ -21,6 +21,19 @@ class CollectionError(ValueError):
 
 TAG_SEP = chr(31)  # unit separator, never appears in a tag name
 
+# The USD->AUD and EUR->AUD rates in force now, read in SQL so an ORDER BY can rank by the
+# same AUD number the collection screen prints. AUD_UNIT is the per-copy AUD price.
+_USD_AUD = (
+    "(SELECT rate FROM fx_rates WHERE base = 'USD' AND quote = 'AUD' ORDER BY day DESC LIMIT 1)"
+)
+_EUR_AUD = (
+    "(SELECT rate FROM fx_rates WHERE base = 'EUR' AND quote = 'AUD' ORDER BY day DESC LIMIT 1)"
+)
+AUD_UNIT = (
+    f"COALESCE(CAST({USD_FOR_FINISH} AS REAL) * {_USD_AUD}, "
+    f"CAST({EUR_FOR_FINISH} AS REAL) * {_EUR_AUD})"
+)
+
 ENTRY_SELECT = (
     "SELECT e.*, c.name, c.oracle_id, c.set_code, c.collector_number, c.rarity, c.type_line, c.colors, "
     "c.color_identity, c.cmc, c.mana_cost, c.lang, c.image_small, c.image_normal, c.prices, c.finishes, "
@@ -305,7 +318,10 @@ def list_entries(
     orders = {
         "name": "c.name COLLATE NOCASE, c.released_at DESC, e.finish",
         "added": "e.added_at DESC, e.id DESC",
-        "value": f"(e.quantity * CAST(COALESCE({USD_FOR_FINISH}, {EUR_FOR_FINISH}) AS REAL)) DESC NULLS LAST, c.name",
+        # Both money sorts rank by the AUD figure the screen shows, so an EUR-only card
+        # cannot outrank a dearer USD one just because of the currency it is priced in.
+        "value": f"(e.quantity * {AUD_UNIT}) DESC NULLS LAST, c.name",
+        "price": f"{AUD_UNIT} DESC NULLS LAST, c.name",
         "quantity": "e.quantity DESC, c.name",
         "released": "c.released_at DESC, c.name",
         "cmc": "c.cmc, c.name",

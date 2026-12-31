@@ -247,8 +247,9 @@ def build_mcp_server(
         query matches name, type line and rules text. colors is an exact colour set (e.g. "UG");
         color_identity keeps cards whose identity fits within those colours (for a commander
         deck). format keeps cards legal in that format (commander, modern, pauper...). sort is
-        one of name, value, edhrec, added, released, cmc. offset is rounded down to a multiple
-        of limit. availability is any (default), loose (owned copies not in an active deck) or
+        one of name, value, price, edhrec, added, released, cmc — price ranks by the per-copy
+        AUD price, value by quantity times that price. offset is rounded down to a multiple of
+        limit. availability is any (default), loose (owned copies not in an active deck) or
         used (copies in an active deck); a card with both matches both. used_quantity,
         loose_quantity and used_in (deck names) are per card, shared by every printing.
         """

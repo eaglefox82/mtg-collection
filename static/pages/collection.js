@@ -1,6 +1,6 @@
 import { html, useState, useEffect, useMemo, api, toast, prefs, fmt, priceFor, icons, CardImage, SetBadge, FinishChip, Sheet, Seg, Spinner, Empty, useAsync, CONDITIONS, COLOURS, navigate } from "/static/app.js";
 
-const SORTS = [["name", "Name"], ["added", "Recently added"], ["value", "Value"], ["released", "Release date"], ["cmc", "Mana value"], ["quantity", "Quantity"]];
+const SORTS = [["name", "Name"], ["added", "Recently added"], ["price", "Price each (AUD)"], ["value", "Value (AUD)"], ["released", "Release date"], ["cmc", "Mana value"], ["quantity", "Quantity"]];
 const RARITIES = ["common", "uncommon", "rare", "mythic", "special", "bonus"];
 const TYPES = ["Creature", "Instant", "Sorcery", "Artifact", "Enchantment", "Planeswalker", "Land", "Battle"];
 
