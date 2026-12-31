@@ -29,6 +29,7 @@ from app.availability import AVAILABILITY_FILTERS
 from app.availability import for_oracle as availability_for_oracle
 from app.availability import usage as availability_usage
 from app.config import Settings
+from app.importers import csv as csv_import
 from app.pricing import fx
 from app.pricing.fx import Rates
 from app.pricing.snapshots import card_price_history
@@ -238,7 +239,7 @@ def build_mcp_server(
         min_cmc: float | None = None,
         max_cmc: float | None = None,
         availability: str | None = None,
-        in_folder: bool | None = None,
+        location: str | None = None,
         sort: str = "name",
         limit: int = 50,
         offset: int = 0,
@@ -251,9 +252,10 @@ def build_mcp_server(
         one of name, value, price, edhrec, added, released, cmc — price ranks by the per-copy
         AUD price, value by quantity times that price. offset is rounded down to a multiple of
         limit. availability is any (default), loose (owned copies not in an active deck) or
-        used (copies in an active deck); a card with both matches both. in_folder true/false
-        filters by whether the copy is filed in a folder. used_quantity, loose_quantity and
-        used_in (deck names) are per card, shared by every printing.
+        used (copies in an active deck); a card with both matches both. location filters by
+        where the copy is filed: folder, binder, box, trade, or "none" for unrecorded.
+        used_quantity, loose_quantity and used_in (deck names) are per card, shared by every
+        printing.
         """
 
         def go(conn: sqlite3.Connection, rates: Rates) -> dict[str, Any]:
@@ -271,7 +273,7 @@ def build_mcp_server(
                 legal_in=format,
                 tag=tag,
                 availability=availability,
-                in_folder=in_folder,
+                location=location,
                 cmc_min=min_cmc,
                 cmc_max=max_cmc,
                 sort=sort,
@@ -293,7 +295,7 @@ def build_mcp_server(
                         "condition": e["condition"],
                         "language": e["language"],
                         "tags": e["tags"],
-                        "in_folder": e["in_folder"],
+                        "location": e["location"],
                         "value_aud": e["value"]["aud"],
                         "value_usd": e["value"]["usd"],
                     }
@@ -351,6 +353,101 @@ def build_mcp_server(
 
         return await run(go)
 
+    @server.tool(annotations=WRITE)
+    async def import_collection(csv_text: str, dry_run: bool = True) -> dict[str, Any]:
+        """Load a CSV of owned cards (ManaBox, Moxfield, Deckbox, Archidekt, TCGplayer,
+        Dragon Shield, MTGGoldfish or generic). Returns the preview: rows, how many resolved,
+        problems, sample rows. dry_run is true by default — nothing is written until it is
+        false, so show Brendan the preview and let him decide.
+        """
+
+        def go(conn: sqlite3.Connection, rates: Rates) -> dict[str, Any]:
+            try:
+                fmt, rows = csv_import.parse(csv_text, "auto")
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
+            csv_import.resolve(conn, rows, index)
+            out = csv_import.preview(rows, fmt)
+            problems = [r for r in rows if r.problem]
+            out["problems"] = len(problems)
+            if problems:
+                out["problem_rows"] = [
+                    {
+                        "line": r.line,
+                        "name": r.name,
+                        "set": r.set_code,
+                        "number": r.number,
+                        "problem": r.problem,
+                    }
+                    for r in problems[:20]
+                ]
+            if dry_run:
+                out["dry_run"] = True
+            elif problems:
+                raise ToolError(
+                    f"{len(problems)} row(s) could not be resolved; nothing was imported. "
+                    "Fix them or drop them, then call again."
+                )
+            else:
+                out["applied"] = csv_import.apply(conn, rows, fmt, added_by="mcp")
+                out["dry_run"] = False
+            return out
+
+        return await run(go)
+
+    @server.tool(annotations=WRITE)
+    async def change_entry_printing(
+        entry_id: int, set_code: str, collector_number: str
+    ) -> dict[str, Any]:
+        """Point an owned row at a different printing of the same card — how a wrong printing
+        gets corrected without touching quantities. Use search_collection to find the entry id.
+        """
+
+        def go(conn: sqlite3.Connection, rates: Rates) -> dict[str, Any]:
+            target = catalogue.by_set_and_number(conn, set_code.lower(), collector_number)
+            if target is None:
+                raise ToolError(f"No printing {set_code} {collector_number}")
+            try:
+                row = collection.change_printing(conn, entry_id, target["id"])
+            except collection.CollectionError as exc:
+                raise ToolError(str(exc)) from exc
+            if row is None:
+                raise ToolError(f"No collection entry {entry_id}")
+            usage = availability_usage(conn, [row["oracle_id"]])
+            return collection.entry_view(row, rates, usage.get(row["oracle_id"]))
+
+        return await run(go)
+
+    @server.tool(annotations=WRITE)
+    async def set_suggestion_exclusion(
+        exclude: bool = True, oracle_id: str | None = None, name: str | None = None
+    ) -> dict[str, Any]:
+        """Stop (or allow again) a card being offered by suggest_from_collection. Give an
+        oracle_id or a card name.
+        """
+
+        def go(conn: sqlite3.Connection, rates: Rates) -> dict[str, Any]:
+            oid = oracle_id
+            if oid is None:
+                if not name:
+                    raise ToolError("Give an oracle_id or a name")
+                row = catalogue.fuzzy_name(conn, index, name)
+                if row is None or not row["oracle_id"]:
+                    raise ToolError(f"No card matching {name!r}")
+                oid = row["oracle_id"]
+            if exclude:
+                conn.execute(
+                    "INSERT INTO suggestion_excludes (oracle_id, created_at, note) VALUES (?, ?, ?) "
+                    "ON CONFLICT(oracle_id) DO NOTHING",
+                    (oid, db.now_iso(), "set by MCP"),
+                )
+            else:
+                conn.execute("DELETE FROM suggestion_excludes WHERE oracle_id = ?", (oid,))
+            conn.commit()
+            return {"oracle_id": oid, "excluded": exclude}
+
+        return await run(go)
+
     @server.tool(annotations=READ)
     async def get_card(
         card_id: str | None = None,
@@ -395,6 +492,12 @@ def build_mcp_server(
                 "SELECT COUNT(*) FROM cards WHERE oracle_id = ? AND paper = 1", (row["oracle_id"],)
             ).fetchone()[0]
             out["availability"] = availability_for_oracle(conn, row["oracle_id"])
+            out["excluded_from_suggestions"] = (
+                conn.execute(
+                    "SELECT 1 FROM suggestion_excludes WHERE oracle_id = ?", (row["oracle_id"],)
+                ).fetchone()
+                is not None
+            )
             return out
 
         return await run(go)

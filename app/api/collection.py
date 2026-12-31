@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Uplo
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
-from app import collection
+from app import collection, db
 from app.api.deps import get_conn, get_rates, get_user, paging
 from app.auth import Identity
 from app.availability import AVAILABILITY_FILTERS
@@ -26,7 +26,7 @@ class EntryCreate(BaseModel):
     quantity: int = Field(1, ge=1, le=10000)
     notes: str | None = None
     tags: list[str] | None = None
-    in_folder: bool = False
+    location: str = ""
 
 
 class EntryUpdate(BaseModel):
@@ -36,7 +36,7 @@ class EntryUpdate(BaseModel):
     language: str | None = None
     notes: str | None = None
     tags: list[str] | None = None
-    in_folder: bool | None = None
+    location: str | None = None
 
 
 class SaleRequest(BaseModel):
@@ -57,7 +57,7 @@ def list_entries(
     tag: str | None = None,
     format: str | None = None,  # noqa: A002
     availability: str | None = None,
-    folder: str | None = None,
+    location: str | None = None,
     cmc_min: float | None = None,
     cmc_max: float | None = None,
     sort: str = "name",
@@ -86,7 +86,7 @@ def list_entries(
         tag=tag,
         legal_in=format,
         availability=availability,
-        in_folder={"folder": True, "unsorted": False}.get((folder or "").lower()),
+        location=location,
         cmc_min=cmc_min,
         cmc_max=cmc_max,
         sort=sort,
@@ -211,6 +211,51 @@ def patch_entry(
     return collection.entry_view(
         row, rates, availability_usage(conn, [row["oracle_id"]]).get(row["oracle_id"])
     )
+
+
+class SuggestExclude(BaseModel):
+    note: str | None = None
+
+
+@router.post("/suggestions/exclude/{oracle_id}", status_code=201)
+def exclude_from_suggestions(
+    oracle_id: str,
+    body: SuggestExclude,
+    conn: sqlite3.Connection = Depends(get_conn),
+    _: Identity = Depends(get_user),
+):
+    """Never offer this card in deck suggestions again."""
+    if (
+        conn.execute("SELECT 1 FROM cards WHERE oracle_id = ? LIMIT 1", (oracle_id,)).fetchone()
+        is None
+    ):
+        raise HTTPException(status_code=404, detail="No card with that oracle id")
+    conn.execute(
+        "INSERT INTO suggestion_excludes (oracle_id, created_at, note) VALUES (?, ?, ?) "
+        "ON CONFLICT(oracle_id) DO UPDATE SET note = excluded.note",
+        (oracle_id, db.now_iso(), body.note),
+    )
+    conn.commit()
+    return {"oracle_id": oracle_id, "excluded": True}
+
+
+@router.delete("/suggestions/exclude/{oracle_id}")
+def allow_suggestions_again(
+    oracle_id: str, conn: sqlite3.Connection = Depends(get_conn), _: Identity = Depends(get_user)
+):
+    cur = conn.execute("DELETE FROM suggestion_excludes WHERE oracle_id = ?", (oracle_id,))
+    conn.commit()
+    return {"oracle_id": oracle_id, "excluded": cur.rowcount == 0}
+
+
+@router.get("/suggestions/exclude")
+def list_excludes(conn: sqlite3.Connection = Depends(get_conn), _: Identity = Depends(get_user)):
+    rows = conn.execute(
+        "SELECT x.oracle_id, x.created_at, x.note, "
+        "(SELECT name FROM cards c WHERE c.oracle_id = x.oracle_id LIMIT 1) AS name "
+        "FROM suggestion_excludes x ORDER BY x.created_at DESC"
+    ).fetchall()
+    return {"items": [dict(r) for r in rows]}
 
 
 @router.post("/collection/{entry_id}/sell")

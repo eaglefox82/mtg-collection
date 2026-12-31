@@ -113,31 +113,72 @@ def test_sort_by_aud_price(conn):
     assert [r["name"] for r in rows] == sorted(r["name"] for r in rows)
 
 
-def test_folder_flag_is_filterable(conn, rates):
-    """Folder filing is a flag on the copy: settable at add time, toggleable, and filterable."""
+def test_location_is_an_option_that_filters(conn, rates):
+    """Location is a choice per copy (folder, binder, box, trade), filterable and clearable."""
     from app.availability import usage as usage_of
 
     bolt = card_id(conn, "Lightning Bolt", "m10")
     counter = card_id(conn, "Counterspell")
-    filed = collection.add(conn, card_id=bolt, quantity=1, in_folder=True)
-    loose = collection.add(conn, card_id=counter, quantity=1)
-    assert bool(filed["in_folder"]) is True and bool(loose["in_folder"]) is False
+    filed = collection.add(conn, card_id=bolt, quantity=1, location="folder")
+    other = collection.add(conn, card_id=counter, quantity=1, location="binder")
+    collection.add(conn, card_id=card_id(conn, "Forest"), quantity=1)
+    assert filed["location"] == "folder" and other["location"] == "binder"
 
     view = collection.entry_view(
         collection.get_entry(conn, filed["id"]),
         rates,
         usage_of(conn, [filed["oracle_id"]])[filed["oracle_id"]],
     )
-    assert view["in_folder"] is True and view["sold_quantity"] == 0
+    assert view["location"] == "folder" and view["sold_quantity"] == 0
 
-    rows, total = collection.list_entries(conn, in_folder=True)
-    assert total == 1 and rows[0]["card_id"] == bolt
-    rows, total = collection.list_entries(conn, in_folder=False)
-    assert total == 1 and rows[0]["card_id"] == counter
+    assert collection.list_entries(conn, location="folder")[1] == 1
+    assert collection.list_entries(conn, location="binder")[1] == 1
+    assert collection.list_entries(conn, location="none")[1] == 1
+    assert collection.list_entries(conn, location=None)[1] == 3
 
-    collection.update(conn, filed["id"], in_folder=False)
-    _, total = collection.list_entries(conn, in_folder=True)
-    assert total == 0
+    collection.update(conn, filed["id"], location="")
+    assert collection.list_entries(conn, location="folder")[1] == 0
+    with pytest.raises(collection.CollectionError):
+        collection.add(conn, card_id=bolt, location="shoebox")
+
+
+def test_suggestion_exclusion_removes_a_card_from_suggestions(conn, rates):
+    """A card flagged 'don't suggest' never comes back from suggest()."""
+    from app import suggest
+
+    sol = card_id(conn, "Sol Ring")
+    elves = card_id(conn, "Llanowar Elves")
+    collection.add(conn, card_id=sol, quantity=1)
+    collection.add(conn, card_id=elves, quantity=1)
+    oid = conn.execute("SELECT oracle_id FROM cards WHERE id = ?", (sol,)).fetchone()[0]
+
+    names = {
+        c["card"]["name"] for c in suggest.suggest(conn, rates, color_identity="G")["candidates"]
+    }
+    assert "Sol Ring" in names
+
+    conn.execute(
+        "INSERT INTO suggestion_excludes (oracle_id, created_at) VALUES (?, '2026-12-31T00:00:00Z')",
+        (oid,),
+    )
+    conn.commit()
+    names = {
+        c["card"]["name"] for c in suggest.suggest(conn, rates, color_identity="G")["candidates"]
+    }
+    assert "Sol Ring" not in names and "Llanowar Elves" in names
+
+
+def test_change_printing_moves_the_copies(conn, rates):
+    m10 = card_id(conn, "Lightning Bolt", "m10")
+    clb = card_id(conn, "Lightning Bolt", "clb")
+    row = collection.add(conn, card_id=m10, quantity=2, location="folder")
+    moved = collection.change_printing(conn, row["id"], clb)
+    assert moved["card_id"] == clb and moved["quantity"] == 2 and moved["location"] == "folder"
+    assert collection.get_entry(conn, row["id"])["card_id"] == clb
+
+    # A different card is refused.
+    with pytest.raises(collection.CollectionError):
+        collection.change_printing(conn, row["id"], card_id(conn, "Sol Ring"))
 
 
 def test_selling_copies_removes_them_and_records_the_sale(conn, rates):

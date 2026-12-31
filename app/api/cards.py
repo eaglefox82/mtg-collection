@@ -80,6 +80,12 @@ def get_card(
     )
     view["price_history"] = card_price_history(conn, card_id, 30, rates)
     view["availability"] = availability_for_oracle(conn, row["oracle_id"])
+    view["excluded_from_suggestions"] = (
+        conn.execute(
+            "SELECT 1 FROM suggestion_excludes WHERE oracle_id = ?", (row["oracle_id"],)
+        ).fetchone()
+        is not None
+    )
     return view
 
 

@@ -170,19 +170,18 @@ def test_deck_card_quantity_can_be_reduced(client, conn):
     assert put(-1, "add").json()["counts"]["main"] == 0
 
 
-def test_folder_and_sell_endpoints(client, conn):
+def test_location_and_sell_endpoints(client, conn):
     from tests.conftest import card_id as cid
 
     bolt = cid(conn, "Lightning Bolt", "m10")
     entry = client.post("/api/v1/collection", json={"card_id": bolt, "quantity": 2}).json()
-    assert entry["in_folder"] is False
+    assert entry["location"] == ""
 
-    patched = client.patch(f"/api/v1/collection/{entry['id']}", json={"in_folder": True}).json()
-    assert patched["in_folder"] is True
+    patched = client.patch(f"/api/v1/collection/{entry['id']}", json={"location": "folder"}).json()
+    assert patched["location"] == "folder"
 
-    in_folder = client.get("/api/v1/collection", params={"folder": "folder"}).json()
-    not_in = client.get("/api/v1/collection", params={"folder": "unsorted"}).json()
-    assert in_folder["total"] == 1 and not_in["total"] == 0
+    assert client.get("/api/v1/collection", params={"location": "folder"}).json()["total"] == 1
+    assert client.get("/api/v1/collection", params={"location": "none"}).json()["total"] == 0
 
     sold = client.post(f"/api/v1/collection/{entry['id']}/sell", json={"quantity": 1}).json()
     assert sold["quantity"] == 1 and sold["sold_quantity"] == 1
@@ -190,3 +189,19 @@ def test_folder_and_sell_endpoints(client, conn):
     gone = client.post(f"/api/v1/collection/{entry['id']}/sell", json={"quantity": 1}).json()
     assert gone == {"sold": 1, "deleted": True}
     assert client.get("/api/v1/collection").json()["total"] == 0
+
+
+def test_suggestion_exclusion_endpoints(client, conn):
+    from tests.conftest import card_id as cid
+
+    sol = cid(conn, "Sol Ring")
+    oid = conn.execute("SELECT oracle_id FROM cards WHERE id = ?", (sol,)).fetchone()[0]
+
+    created = client.post(f"/api/v1/suggestions/exclude/{oid}", json={"note": "keeper"})
+    assert created.status_code == 201
+    items = client.get("/api/v1/suggestions/exclude").json()["items"]
+    assert [i["name"] for i in items] == ["Sol Ring"]
+
+    removed = client.delete(f"/api/v1/suggestions/exclude/{oid}").json()
+    assert removed["excluded"] is False
+    assert client.get("/api/v1/suggestions/exclude").json()["items"] == []

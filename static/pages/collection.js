@@ -6,7 +6,7 @@ const TYPES = ["Creature", "Instant", "Sorcery", "Artifact", "Enchantment", "Pla
 
 export default function CollectionPage({ route }) {
   const initial = route.query || {};
-  const [filters, setFilters] = useState({ q: initial.q || "", set: initial.set || "", identity: initial.identity || "", type: initial.type || "", rarity: initial.rarity || "", finish: "", condition: "", tag: initial.tag || "", format: "", availability: initial.availability || "", folder: initial.folder || "" });
+  const [filters, setFilters] = useState({ q: initial.q || "", set: initial.set || "", identity: initial.identity || "", type: initial.type || "", rarity: initial.rarity || "", finish: "", condition: "", tag: initial.tag || "", format: "", availability: initial.availability || "", location: initial.location || "" });
   const [tick, setTick] = useState(0);
   const [sort, setSort] = useState(initial.sort || prefs.get("collectionSort", "name"));
   const [view, setView] = useState(prefs.get("collectionView", "list"));
@@ -44,11 +44,12 @@ export default function CollectionPage({ route }) {
     if (!loose) return `Used: ${decksOf(e).join(", ")}`;
     return `${loose} loose, ${used} used`;
   };
-  const toggleFolder = async (ev, e) => {
-    ev.preventDefault(); ev.stopPropagation();
+  const [locPicker, setLocPicker] = useState(null);
+  const setLocation = async (entry, location) => {
     try {
-      await api.patch(`/api/v1/collection/${e.id}`, { in_folder: !e.in_folder });
-      toast(e.in_folder ? "Taken out of the folder" : "Marked as in a folder", "ok");
+      await api.patch(`/api/v1/collection/${entry.id}`, { location });
+      toast(location ? `Filed as ${location}` : "Location cleared", "ok");
+      setLocPicker(null);
       refresh();
     } catch (err) { toast(err.message, "danger"); }
   };
@@ -88,8 +89,8 @@ export default function CollectionPage({ route }) {
         <${CardImage} card=${e.card} class="thumb" />
         <div>
           <div class="title">${e.card.name}</div>
-          <div class="sub"><${SetBadge} card=${e.card} /><span>${e.card.set_name}</span><span class="chip">${e.condition}</span><${FinishChip} finish=${e.finish} />${availChip(e)}<button type="button" class="chip ${e.in_folder ? "ok" : ""}" title=${e.in_folder ? "In a folder — tap to take out" : "Mark as in a folder"}
-              onClick=${(ev) => toggleFolder(ev, e)}>${e.in_folder ? "📁 folder" : "＋ folder"}</button>${e.language !== "en" ? html`<span class="chip">${e.language}</span>` : null}${e.tags.map((t) => html`<span class="chip accent">${t}</span>`)}</div>
+          <div class="sub"><${SetBadge} card=${e.card} /><span>${e.card.set_name}</span><span class="chip">${e.condition}</span><${FinishChip} finish=${e.finish} />${availChip(e)}<button type="button" class="chip ${e.location ? "ok" : ""}" title="Where this copy is filed"
+              onClick=${(ev) => { ev.preventDefault(); ev.stopPropagation(); setLocPicker(e); }}>${e.location ? `📍 ${e.location}` : "📍 set location"}</button>${e.language !== "en" ? html`<span class="chip">${e.language}</span>` : null}${e.tags.map((t) => html`<span class="chip accent">${t}</span>`)}</div>
         </div>
         <div class="meta"><div class="v">${e.quantity} ×</div><div>${fmt.aud(e.unit_price.aud)}</div>
           <button type="button" class="btn sm ghost" title="Record one copy as sold and remove it from the collection" onClick=${(ev) => sellOne(ev, e)}>Sold</button>
@@ -112,7 +113,7 @@ export default function CollectionPage({ route }) {
           <div><label class="field">Condition</label><select class="input" value=${filters.condition} onChange=${(e) => set("condition", e.target.value)}><option value="">Any</option>${CONDITIONS.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select></div>
           <div><label class="field">Tag</label><select class="input" value=${filters.tag} onChange=${(e) => set("tag", e.target.value)}><option value="">Any</option>${(tags.data ? tags.data.items : []).map((t) => html`<option value=${t.name}>${t.name} (${t.entries})</option>`)}</select></div>
           <div><label class="field">Availability</label><select class="input" value=${filters.availability} onChange=${(e) => set("availability", e.target.value)}><option value="">Any</option><option value="loose">Loose (not in a deck)</option><option value="used">Used (in a deck)</option></select></div>
-          <div><label class="field">Location</label><select class="input" value=${filters.folder} onChange=${(e) => set("folder", e.target.value)}><option value="">Anywhere</option><option value="folder">In a folder</option><option value="unsorted">Not in a folder</option></select></div>
+          <div><label class="field">Location</label><select class="input" value=${filters.location} onChange=${(e) => set("location", e.target.value)}><option value="">Anywhere</option><option value="none">Not recorded</option>${["folder", "binder", "box", "trade"].map((l) => html`<option value=${l}>${l}</option>`)}</select></div>
           <div><label class="field">Legal in</label><select class="input" value=${filters.format} onChange=${(e) => set("format", e.target.value)}><option value="">Any format</option>${["standard", "pioneer", "modern", "legacy", "vintage", "pauper", "commander"].map((f) => html`<option value=${f}>${f}</option>`)}</select></div>
         </div>
         <div>
@@ -121,7 +122,7 @@ export default function CollectionPage({ route }) {
             <button type="button" class="btn sm ghost" onClick=${() => set("identity", "")}>${filters.identity ? "clear" : "any"}</button></div>
           <div class="small muted" style="margin-top:4px">Select the colours a deck can use; colourless cards always match.</div>
         </div>
-        <div class="row between"><button class="btn ghost" onClick=${() => setFilters({ q: filters.q, set: "", identity: "", type: "", rarity: "", finish: "", condition: "", tag: "", format: "", availability: "", folder: "" })}>Reset</button><button class="btn primary" onClick=${() => setShowFilters(false)}>Done</button></div>
+        <div class="row between"><button class="btn ghost" onClick=${() => setFilters({ q: filters.q, set: "", identity: "", type: "", rarity: "", finish: "", condition: "", tag: "", format: "", availability: "", location: "" })}>Reset</button><button class="btn primary" onClick=${() => setShowFilters(false)}>Done</button></div>
       </div>
     </${Sheet}>
 
@@ -130,6 +131,20 @@ export default function CollectionPage({ route }) {
         <div class="small muted">${usedInfo.used_quantity} of ${usedInfo.owned_quantity} cop${usedInfo.owned_quantity === 1 ? "y" : "ies"} in ${usedInfo.used_in.length} deck${usedInfo.used_in.length === 1 ? "" : "s"}:</div>
         <div class="card list">${usedInfo.used_in.map((d) => html`<a key=${d.deck_id} class="item" href="#/decks/${d.deck_id}" style="grid-template-columns:1fr auto"><div class="title">${d.name}</div><div class="meta"><div class="v">${d.quantity}×</div></div></a>`)}</div>
         ${usedInfo.loose_quantity ? html`<div class="small muted">${usedInfo.loose_quantity} loose cop${usedInfo.loose_quantity === 1 ? "y" : "ies"} not in a deck.</div>` : null}
+      </div>` : null}
+    </${Sheet}>
+
+    <${Sheet} open=${!!locPicker} onClose=${() => setLocPicker(null)} title=${locPicker ? `Where is ${locPicker.card.name} filed?` : "Location"}>
+      ${locPicker ? html`<div class="stack">
+        <div class="small muted">Copies of this printing, finish and condition. Filing is per copy.</div>
+        <div class="card list">
+          ${[["", "Not recorded"], ["folder", "Folder"], ["binder", "Binder"], ["box", "Box"], ["trade", "Trade pile"]].map(([value, label]) => html`<button type="button" class="item" key=${value || "none"}
+            style="grid-template-columns:1fr auto;border:0;background:none;text-align:left"
+            onClick=${() => setLocation(locPicker, value)}>
+            <div class="title">${label}</div>
+            <div class="meta"><div class="v">${locPicker.location === value ? "✓" : ""}</div></div>
+          </button>`)}
+        </div>
       </div>` : null}
     </${Sheet}>
   </div>`;

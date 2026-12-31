@@ -10,7 +10,7 @@ from typing import Any
 
 from app import db
 from app.availability import filter_clause as availability_clause
-from app.catalogue import CONDITIONS, FINISHES, _like_contains, card_view, fts_query
+from app.catalogue import CONDITIONS, FINISHES, LOCATIONS, _like_contains, card_view, fts_query
 from app.pricing.fx import Rates
 from app.pricing.snapshots import EUR_FOR_FINISH, USD_FOR_FINISH
 
@@ -45,6 +45,14 @@ ENTRY_SELECT = (
 )
 
 
+def _check_location(location: str | None) -> str:
+    """'' (unrecorded) or one of catalogue.LOCATIONS."""
+    key = (location or "").strip().lower()
+    if key and key not in LOCATIONS:
+        raise CollectionError(f"location must be one of: '', {', '.join(LOCATIONS)}")
+    return key
+
+
 def _validate(finish: str, condition: str, quantity: int) -> None:
     if finish not in FINISHES:
         raise CollectionError(f"finish must be one of {', '.join(FINISHES)}")
@@ -76,7 +84,7 @@ def entry_view(
         "language": r["language"],
         "quantity": r["quantity"],
         "owned_quantity": int(slot.get("owned", 0)) if usage is not None else None,
-        "in_folder": bool(r.get("in_folder")),
+        "location": r.get("location") or "",
         "sold_at": r.get("sold_at"),
         "sold_quantity": int(r.get("sold_quantity") or 0),
         "used_quantity": int(slot.get("used", 0)),
@@ -121,7 +129,7 @@ def add(
     tags: list[str] | None = None,
     source: str = "manual",
     added_by: str | None = None,
-    in_folder: bool = False,
+    location: str = "",
 ) -> sqlite3.Row:
     """Add copies. Merges into the matching row and returns it."""
     _validate(finish, condition, quantity)
@@ -131,6 +139,7 @@ def add(
     if card is None:
         raise CollectionError(f"Unknown card id {card_id}")
     language = (language or card["lang"]).lower()
+    location = _check_location(location)
     now = db.now_iso()
     with db.transaction(conn):
         existing = conn.execute(
@@ -147,7 +156,7 @@ def add(
         else:
             cur = conn.execute(
                 "INSERT INTO collection_entries (card_id, finish, condition, language, quantity, notes, "
-                "source, added_by, added_at, updated_at, in_folder) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "source, added_by, added_at, updated_at, location) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     card_id,
                     finish,
@@ -159,7 +168,7 @@ def add(
                     added_by,
                     now,
                     now,
-                    int(in_folder),
+                    location,
                 ),
             )
             entry_id = int(cur.lastrowid)
@@ -180,7 +189,7 @@ def update(
     language: str | None = None,
     notes: str | None = None,
     tags: list[str] | None = None,
-    in_folder: bool | None = None,
+    location: str | None = None,
 ) -> sqlite3.Row | None:
     """Update an entry. Quantity 0 deletes it. Returns the (possibly merged) row or None."""
     current = get_entry(conn, entry_id)
@@ -189,6 +198,7 @@ def update(
     new_finish = finish or current["finish"]
     new_condition = condition or current["condition"]
     new_language = (language or current["language"]).lower()
+    new_location = current["location"] if location is None else _check_location(location)
     new_quantity = current["quantity"] if quantity is None else quantity
     _validate(new_finish, new_condition, new_quantity)
     now = db.now_iso()
@@ -212,7 +222,7 @@ def update(
         else:
             conn.execute(
                 "UPDATE collection_entries SET quantity = ?, finish = ?, condition = ?, language = ?, "
-                "notes = ?, updated_at = ?, in_folder = ? WHERE id = ?",
+                "notes = ?, updated_at = ?, location = ? WHERE id = ?",
                 (
                     new_quantity,
                     new_finish,
@@ -220,7 +230,7 @@ def update(
                     new_language,
                     current["notes"] if notes is None else notes,
                     now,
-                    current["in_folder"] if in_folder is None else int(in_folder),
+                    new_location,
                     entry_id,
                 ),
             )
@@ -234,6 +244,47 @@ def remove(conn: sqlite3.Connection, entry_id: int) -> bool:
         cur = conn.execute("DELETE FROM collection_entries WHERE id = ?", (entry_id,))
         _prune_tags(conn)
     return cur.rowcount > 0
+
+
+def change_printing(conn: sqlite3.Connection, entry_id: int, card_id: str) -> sqlite3.Row | None:
+    """Re-point an owned row at another printing of the *same card*, merging if that row exists.
+
+    This is how a wrong printing gets corrected without touching quantities: the copies keep
+    their finish, condition, language, tags and sale history.
+    """
+    current = get_entry(conn, entry_id)
+    if current is None:
+        return None
+    target = conn.execute(
+        "SELECT id, oracle_id FROM cards WHERE id = ? AND paper = 1", (card_id,)
+    ).fetchone()
+    if target is None:
+        raise CollectionError(f"Unknown paper card id {card_id}")
+    if target["oracle_id"] != current["oracle_id"]:
+        raise CollectionError("the target printing is a different card")
+    if target["id"] == current["card_id"]:
+        return current
+    now = db.now_iso()
+    with db.transaction(conn):
+        clash = conn.execute(
+            "SELECT id, quantity FROM collection_entries WHERE card_id = ? AND finish = ? "
+            "AND condition = ? AND language = ? AND id != ?",
+            (card_id, current["finish"], current["condition"], current["language"], entry_id),
+        ).fetchone()
+        if clash:
+            conn.execute(
+                "UPDATE collection_entries SET quantity = quantity + ?, updated_at = ? WHERE id = ?",
+                (current["quantity"], now, clash["id"]),
+            )
+            conn.execute("DELETE FROM collection_entries WHERE id = ?", (entry_id,))
+            _prune_tags(conn)
+            entry_id = clash["id"]
+        else:
+            conn.execute(
+                "UPDATE collection_entries SET card_id = ?, updated_at = ? WHERE id = ?",
+                (card_id, now, entry_id),
+            )
+    return get_entry(conn, entry_id)
 
 
 def sell(conn: sqlite3.Connection, entry_id: int, quantity: int = 1) -> sqlite3.Row | None:
@@ -303,7 +354,7 @@ def list_entries(
     tag: str | None = None,
     legal_in: str | None = None,
     availability: str | None = None,
-    in_folder: bool | None = None,
+    location: str | None = None,
     cmc_min: float | None = None,
     cmc_max: float | None = None,
     sort: str = "name",
@@ -349,9 +400,13 @@ def list_entries(
     if legal_in:
         where.append("instr(c.legal_formats, ?) > 0")
         params.append(f" {legal_in} ")
-    if in_folder is not None:
-        where.append("e.in_folder = ?")
-        params.append(int(in_folder))
+    if location is not None:
+        # "none" asks for copies with no location recorded; anything else is an exact match.
+        if location.strip().lower() in ("none", "unset", ""):
+            where.append("e.location = ''")
+        else:
+            where.append("e.location = ?")
+            params.append(_check_location(location))
     try:
         clause = availability_clause(availability)
     except ValueError as exc:

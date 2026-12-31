@@ -68,6 +68,14 @@ export default function CardPage({ route }) {
   const legal = Object.entries(c.legalities || {}).filter(([, v]) => v === "legal" || v === "restricted").map(([k]) => k);
   const points = (history.data ? history.data.items : []).map((p) => ({ day: p.day, value: p.aud === null || p.aud === undefined ? null : Number(p.aud) }));
   const refresh = () => { owned.reload(); card.reload(); printings.reload(); };
+  const toggleSuggest = async () => {
+    try {
+      if (c.excluded_from_suggestions) await api.del(`/api/v1/suggestions/exclude/${c.oracle_id}`);
+      else await api.post(`/api/v1/suggestions/exclude/${c.oracle_id}`, { note: "from the card page" });
+      toast(c.excluded_from_suggestions ? "Back in suggestions" : "Won't be suggested again", "ok");
+      card.reload();
+    } catch (e) { toast(e.message, "danger"); }
+  };
   const mine = owned.data || [];
   const ownedTotal = mine.reduce((n, e) => n + e.quantity, 0);
   return html`<div class="stack">
@@ -93,7 +101,8 @@ export default function CardPage({ route }) {
           <div class="card stat"><div class="k">You own</div><div class="v">${c.owned_quantity}</div><div class="small muted">${ownedTotal ? `${mine.length} row${mine.length === 1 ? "" : "s"}, any printing` : "across all printings"}</div></div>
           <div class="card stat"><div class="k">In decks</div><div class="v">${c.availability ? c.availability.used : 0}</div><div class="small muted">${c.availability && c.availability.used_in.length ? c.availability.used_in.map((d) => d.name).join(", ") : "not in a deck"}</div></div>
         </div>
-        <div class="row wrap"><button class="btn primary" onClick=${() => setShowAdd(c)}>${icons.plus()} Add this printing</button></div>
+        <div class="row wrap"><button class="btn primary" onClick=${() => setShowAdd(c)}>${icons.plus()} Add this printing</button>
+          <button class="btn sm ghost" title="Keep this card out of deck suggestions" onClick=${toggleSuggest}>${c.excluded_from_suggestions ? "✓ not suggested — allow again" : "Don't suggest this card"}</button></div>
         ${c.oracle_text ? html`<div class="card pad"><div class="oracle">${c.oracle_text}</div>${c.power ? html`<div class="muted small" style="margin-top:6px">${c.power}/${c.toughness}</div>` : null}${c.loyalty ? html`<div class="muted small" style="margin-top:6px">Loyalty ${c.loyalty}</div>` : null}</div>` : null}
       </div>
     </div>

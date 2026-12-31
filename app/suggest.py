@@ -142,6 +142,8 @@ def suggest(
         params.append(exclude_deck_id)
     if not include_used:
         where.append(availability.filter_clause("loose"))
+    # Cards Brendan flagged "don't suggest" (keepers, reserved for another deck) are never offered.
+    where.append("c.oracle_id NOT IN (SELECT oracle_id FROM suggestion_excludes)")
     rows = conn.execute(
         "SELECT c.*, s.name AS set_name, SUM(e.quantity) AS owned_quantity, "
         f"{availability.USED_SQL} AS used_quantity FROM collection_entries e "

@@ -12,6 +12,8 @@ from rapidfuzz import fuzz, process
 from app.pricing.fx import Rates
 
 CONDITIONS = ("NM", "LP", "MP", "HP", "DMG")
+# Where a copy physically lives. "" means not recorded; the UI offers the rest.
+LOCATIONS = ("folder", "binder", "box", "trade")
 FINISHES = ("nonfoil", "foil", "etched")
 SORTS = {
     "name": "c.name COLLATE NOCASE ASC, c.released_at DESC",
