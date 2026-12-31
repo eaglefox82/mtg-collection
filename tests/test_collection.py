@@ -251,18 +251,35 @@ def test_import_can_file_a_whole_batch(conn):
     assert {r["location"] for r in filed} == {"folder"}
     assert {r["location_detail"] for r in filed} == {"Box 2, red folder"}
 
+
 def test_deleting_a_row_keeps_a_snapshot(conn):
     bolt = card_id(conn, "Lightning Bolt", "m10")
-    row = collection.add(conn, card_id=bolt, quantity=2, location="folder",
-                         location_detail="Red folder, page 1", tags=["burn"], notes="mint")
+    row = collection.add(
+        conn,
+        card_id=bolt,
+        quantity=2,
+        location="folder",
+        location_detail="Red folder, page 1",
+        tags=["burn"],
+        notes="mint",
+    )
     assert collection.remove(conn, row["id"], by="brendan", note="duplicate row") is True
     assert collection.get_entry(conn, row["id"]) is None
 
     log = collection.deletions_log(conn, oracle_id=row["oracle_id"])
     assert len(log) == 1
     snap = log[0]
-    assert (snap["card_name"], snap["set_code"], snap["collector_number"]) == ("Lightning Bolt", "m10", "146")
-    assert (snap["quantity"], snap["finish"], snap["condition"], snap["language"]) == (2, "nonfoil", "NM", "en")
+    assert (snap["card_name"], snap["set_code"], snap["collector_number"]) == (
+        "Lightning Bolt",
+        "m10",
+        "146",
+    )
+    assert (snap["quantity"], snap["finish"], snap["condition"], snap["language"]) == (
+        2,
+        "nonfoil",
+        "NM",
+        "en",
+    )
     assert snap["location"] == "folder" and snap["location_detail"] == "Red folder, page 1"
     assert snap["tags"] == "burn" and snap["notes"] == "mint"
     assert snap["reason"] == "deleted" and snap["deleted_by"] == "brendan"

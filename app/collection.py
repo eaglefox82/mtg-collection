@@ -223,7 +223,10 @@ def update(
         ).fetchone()
         if clash:
             _log_deletion(
-                conn, current, quantity=current["quantity"], reason="merged",
+                conn,
+                current,
+                quantity=current["quantity"],
+                reason="merged",
                 note=f"merged into entry {clash['id']}",
             )
             conn.execute(
@@ -305,8 +308,12 @@ def _log_deletion(
 
 
 def deletions_log(
-    conn: sqlite3.Connection, *, limit: int = 200, oracle_id: str | None = None,
-    card_id: str | None = None, reason: str | None = None,
+    conn: sqlite3.Connection,
+    *,
+    limit: int = 200,
+    oracle_id: str | None = None,
+    card_id: str | None = None,
+    reason: str | None = None,
 ) -> list[dict[str, Any]]:
     """Every disappearing row, newest first."""
     where, params = [], []
@@ -335,7 +342,9 @@ def remove(
     if current is None:
         return False
     with db.transaction(conn):
-        _log_deletion(conn, current, quantity=current["quantity"], reason="deleted", by=by, note=note)
+        _log_deletion(
+            conn, current, quantity=current["quantity"], reason="deleted", by=by, note=note
+        )
         cur = conn.execute("DELETE FROM collection_entries WHERE id = ?", (entry_id,))
         _prune_tags(conn)
     return cur.rowcount > 0
@@ -475,7 +484,11 @@ def sell(
         sale_id = int(cur.lastrowid)
         if left == 0:
             _log_deletion(
-                conn, current, quantity=sellable, reason="sold", by=by,
+                conn,
+                current,
+                quantity=sellable,
+                reason="sold",
+                by=by,
                 note=note or f"sale {sale_id}",
             )
             conn.execute("DELETE FROM collection_entries WHERE id = ?", (entry_id,))

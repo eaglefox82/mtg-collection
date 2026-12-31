@@ -14,6 +14,8 @@ export default function DeckPage({ route }) {
   const [text, setText] = useState("");
   const [edit, setEdit] = useState(null);
   const [suggest, setSuggest] = useState({ theme: "", includeUsed: false, loading: false, data: null });
+  const [showAdvice, setShowAdvice] = useState(false);
+  const [advice, setAdvice] = useState({ tab: "upgrades", loading: false, data: {}, llmOff: false, limit: 6 });
   const d = deck.data;
   useEffect(() => { if (d && !edit) setEdit({ name: d.name, format: d.format, description: d.description || "" }); }, [d && d.id]);
 
@@ -53,6 +55,19 @@ export default function DeckPage({ route }) {
     } catch (e) { toast(e.message, "danger"); setSuggest((s) => ({ ...s, loading: false })); }
   };
 
+  const loadAdvice = async (tab = advice.tab, force = false) => {
+    const key = tab;
+    if (advice.data[key] && !force) return;
+    setAdvice((a) => ({ ...a, tab, loading: true }));
+    try {
+      const q = tab === "upgrades" ? { limit: advice.limit, llm_off: advice.llmOff } : tab === "buys" ? { limit: 15 } : {};
+      const path = tab === "upgrades" ? "upgrades" : tab === "buys" ? "purchases" : "bracket";
+      const data = await api.get(`/api/v1/advisor/decks/${id}/${path}`, q);
+      setAdvice((a) => ({ ...a, loading: false, data: { ...a.data, [key]: data } }));
+    } catch (e) { toast(e.message, "danger"); setAdvice((a) => ({ ...a, loading: false })); }
+  };
+  const openAdvice = () => { setShowAdvice(true); loadAdvice(advice.tab); };
+
   if (deck.error) return html`<${Empty}>${deck.error.message}</${Empty}>`;
   if (!d) return html`<div class="row" style="justify-content:center;padding:40px"><${Spinner} /></div>`;
   const v = d.validation;
@@ -63,6 +78,7 @@ export default function DeckPage({ route }) {
         <button class="btn sm" onClick=${() => setShowImport(true)}>Import list</button>
         <button class="btn sm" onClick=${exportText}>${icons.copy()} Copy list</button>
         <button class="btn sm" onClick=${() => { setShowSuggest(true); if (!suggest.data) runSuggest(); }}>Suggest from collection</button>
+        <button class="btn sm primary" onClick=${openAdvice}>Advice</button>
         <button class="btn sm ghost" onClick=${() => setShowEdit(true)}>Edit</button>
       </div>
     </div>
@@ -131,6 +147,63 @@ export default function DeckPage({ route }) {
             <div><div class="title">${s.card.name} <span class="chip">${s.category}</span></div><div class="sub">${s.why}</div></div>
             <button class="btn icon sm" aria-label="Add" onClick=${() => { setCards([{ card_id: s.card.id, quantity: 1, role: "main" }]); setSuggest((x) => ({ ...x, data: { ...x.data, candidates: x.data.candidates.filter((c) => c.card.id !== s.card.id) } })); }}>${icons.plus()}</button>
           </div>`)}</div>` : null}
+      </div>
+    </${Sheet}>
+    <${Sheet} open=${showAdvice} onClose=${() => setShowAdvice(false)} title="Deck advice">
+      <div class="stack">
+        <div class="row wrap" style="gap:6px">
+          ${[["upgrades", "Upgrades"], ["bracket", "Bracket"], ["buys", "Buy list"]].map(([k, l]) => html`
+            <button class=${"btn sm " + (advice.tab === k ? "primary" : "ghost")} onClick=${() => loadAdvice(k)}>${l}</button>`)}
+          ${advice.tab === "upgrades" ? html`<button class="btn sm ghost" onClick=${() => { setAdvice((a) => ({ ...a, llmOff: !a.llmOff, data: {} })); setTimeout(() => loadAdvice("upgrades", true), 0); }}>${advice.llmOff ? "Local model off" : "Local model on"}</button>` : null}
+        </div>
+
+        ${advice.loading ? html`<div class="row" style="justify-content:center;padding:24px"><${Spinner} /></div>` : null}
+
+        ${advice.tab === "upgrades" && advice.data.upgrades ? html`<div class="stack">
+          ${advice.data.upgrades.plan ? html`<div class="card pad small">${advice.data.upgrades.plan}</div>` : null}
+          <div class="small muted">
+            ${advice.data.upgrades.llm.used
+              ? `Ranked by ${advice.data.upgrades.llm.model} on the Mac Mini (${Math.round((advice.data.upgrades.llm.ms || 0) / 100) / 10}s).`
+              : `Heuristic ranking — the local model ${advice.data.upgrades.llm.error ? "is unavailable (" + advice.data.upgrades.llm.error.slice(0, 60) + ")" : "was not asked"}.`}
+            ${advice.data.upgrades.dropped && advice.data.upgrades.dropped.length ? ` Ignored ${advice.data.upgrades.dropped.length} name${advice.data.upgrades.dropped.length === 1 ? "" : "s"} the model invented.` : ""}
+          </div>
+          <h3 class="small">Add — from your loose cards</h3>
+          <div class="list">${advice.data.upgrades.adds.map((a) => html`<div class="item" style="grid-template-columns:36px 1fr auto" key=${a.card.id}>
+            <${CardImage} card=${a.card} class="thumb" style="width:36px;height:50px" />
+            <div><div class="title">${a.card.name} <span class="chip">${a.category}</span></div><div class="sub">${a.why}</div></div>
+            <button class="btn icon sm" aria-label="Add" onClick=${() => { setCards([{ card_id: a.card.id, quantity: 1, role: "main" }]); toast(`Added ${a.card.name}`, "ok"); }}>${icons.plus()}</button>
+          </div>`)}</div>
+          <h3 class="small">Cut</h3>
+          <div class="list">${advice.data.upgrades.cuts.map((c) => html`<div class="item" style="grid-template-columns:1fr auto" key=${c.card.id}>
+            <div><div class="title">${c.card.name}</div><div class="sub">${c.why}</div></div>
+            <button class="btn icon sm ghost" aria-label="Remove one" onClick=${() => setCards([{ card_id: c.card.id, quantity: -1, role: "main" }])}>${icons.minus()}</button>
+          </div>`)}</div>
+          <div class="small muted">${advice.data.upgrades.note}</div>
+        </div>` : null}
+
+        ${advice.tab === "bracket" && advice.data.bracket ? html`<div class="stack">
+          <div class="row between"><div><div class="small muted">Bracket</div><div style="font-size:34px;font-weight:700">${advice.data.bracket.bracket}</div></div>
+            <div style="text-align:right"><div class="small muted">${advice.data.bracket.label}</div><div class="small muted">floor from card text</div></div></div>
+          ${advice.data.bracket.game_changers.length ? html`<div><div class="small muted">Game Changers (${advice.data.bracket.game_changer_count})</div>
+            <div class="row wrap" style="gap:4px;margin-top:4px">${advice.data.bracket.game_changers.map((g) => html`<span class="chip accent">${g.name} · ${g.category}</span>`)}</div></div>` : html`<div class="small muted">No Game Changers.</div>`}
+          ${advice.data.bracket.two_card_combos.length ? html`<div><div class="small muted">Two-card combos found</div>
+            <div class="row wrap" style="gap:4px;margin-top:4px">${advice.data.bracket.two_card_combos.map((c) => html`<span class="chip danger">${c.a} + ${c.b}</span>`)}</div></div>` : null}
+          ${advice.data.bracket.extra_turns.length > 1 ? html`<div class="small muted">Extra turns: ${advice.data.bracket.extra_turns.map((e) => e.name).join(", ")}</div>` : null}
+          ${advice.data.bracket.mass_land_denial.length ? html`<div class="small muted">Mass land denial: ${advice.data.bracket.mass_land_denial.map((m) => m.name).join(", ")}</div>` : null}
+          ${advice.data.bracket.to_lower.length ? html`<div class="card pad small"><div class="small muted" style="margin-bottom:4px">To play lower</div>${advice.data.bracket.to_lower.map((t) => html`<div>· ${t}</div>`)}</div>` : null}
+          <div class="small muted">${advice.data.bracket.caveat} List: ${advice.data.bracket.list_version}.</div>
+        </div>` : null}
+
+        ${advice.tab === "buys" && advice.data.buys ? html`<div class="stack">
+          <div class="row between"><span class="small muted">${advice.data.buys.items.length} cards to buy</span><strong>${fmt.aud(advice.data.buys.total_aud)}</strong></div>
+          <div class="list">${advice.data.buys.items.map((b) => html`<div class="item" style="grid-template-columns:36px 1fr auto" key=${b.card.id}>
+            <${CardImage} card=${b.card} class="thumb" style="width:36px;height:50px" />
+            <div><div class="title">${b.card.name} <span class="chip">${b.category}</span></div><div class="sub">${b.why}</div></div>
+            <div style="text-align:right"><div>${b.price_aud == null ? "no price" : fmt.aud(b.price_aud)}</div><a class="small muted" href="https://www.scryfall.com/card/${b.card.set_code}/${b.card.collector_number}" target="_blank" rel="noreferrer">view</a></div>
+          </div>`)}</div>
+          <button class="btn block" onClick=${() => { const t = advice.data.buys.items.map((b) => `${b.card.name}`).join("\n"); navigator.clipboard.writeText(t).then(() => toast("Buy list copied", "ok")); }}>${icons.copy()} Copy buy list</button>
+          <div class="small muted">${advice.data.buys.note}</div>
+        </div>` : null}
       </div>
     </${Sheet}>
   </div>`;

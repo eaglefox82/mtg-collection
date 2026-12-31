@@ -64,6 +64,7 @@ const ROUTES = [
   ["collection", /^\/collection$/],
   ["sales", /^\/sales$/],
   ["deletions", /^\/deletions$/],
+  ["build", /^\/build$/],
   ["card", /^\/cards\/([^/]+)$/],
   ["decks", /^\/decks$/],
   ["deck", /^\/decks\/(\d+)$/],

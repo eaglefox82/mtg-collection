@@ -1,0 +1,230 @@
+"""Deck advice: the deterministic parts must hold with the model switched off, and a hallucinated
+card name must never reach the response."""
+
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+
+from app import advisor, collection, decks, llm
+from app.pricing.fx import Rates
+from tests.conftest import card_id
+
+
+@pytest.fixture(autouse=True)
+def no_model(monkeypatch):
+    """No test talks to the Mac Mini unless it says so."""
+    monkeypatch.setenv("ADVISOR_LLM", "0")
+
+
+def own(conn: sqlite3.Connection, name: str, quantity: int = 1, set_code: str | None = None):
+    return collection.add(conn, card_id=card_id(conn, name, set_code), quantity=quantity)
+
+
+def commander_deck(conn: sqlite3.Connection, rates: Rates) -> int:
+    """Tatyova (GU) plus a thin GU shell, all owned."""
+    deck_id = decks.create(
+        conn, name="Landfall test", format_key="commander", description="lands matter"
+    )
+    tatyova = card_id(conn, "Tatyova, Benthic Druid")
+    decks.set_cards(conn, deck_id, [{"card_id": tatyova, "quantity": 1, "role": "commander"}])
+    collection.add(conn, card_id=tatyova, quantity=1)
+    main = [
+        "Llanowar Elves",
+        "Cultivate",
+        "Rampant Growth",
+        "Counterspell",
+        "Brainstorm",
+        "Ponder",
+        "Forest",
+        "Forest",
+        "Island",
+    ]
+    for name in main:
+        cid = card_id(conn, name)
+        decks.set_cards(conn, deck_id, [{"card_id": cid, "quantity": 1, "role": "main"}])
+        if not collection.owned_by_oracle(
+            conn, [conn.execute("SELECT oracle_id FROM cards WHERE id = ?", (cid,)).fetchone()[0]]
+        ):
+            collection.add(conn, card_id=cid, quantity=2)
+    # spare loose cards the deck is not using, so there is always something to suggest
+    for spare in (
+        "Delver of Secrets // Insectile Aberration",
+        "Persistent Petitioners",
+        "Sol Ring",
+    ):
+        collection.add(conn, card_id=card_id(conn, spare), quantity=1)
+    return deck_id
+
+
+def test_summary_counts_lands_and_curve(conn, rates):
+    deck_id = commander_deck(conn, rates)
+    info = advisor.summary(conn, deck_id, rates)
+    assert info["name"] == "Landfall test"
+    assert info["land_copies"] == 3  # Forest twice + Island
+    assert info["nonland_copies"] == 7  # six spells plus the commander
+    assert info["commander"] == ["Tatyova, Benthic Druid"]
+    assert set(info["colour_identity"]) == {"G", "U"}
+    assert sum(info["curve"].values()) == info["nonland_copies"]
+
+
+def test_upgrades_without_the_model_are_still_legal_and_owned(conn, rates):
+    deck_id = commander_deck(conn, rates)
+    result = advisor.upgrades(conn, deck_id, rates, limit=4, use_llm=False)
+    assert result["llm"]["used"] is False
+    assert result["cuts"], "a deck should always offer something to cut"
+    for add in result["adds"]:
+        assert add["card"]["loose_quantity"] >= 1
+        assert "Land" not in (add["card"]["type_line"] or "")
+        assert all(letter in "GU" for letter in (add["card"]["color_identity"] or ""))
+    in_deck = {c["name"] for c in decks.get(conn, deck_id, rates)["cards"]["main"]}
+    assert not ({a["card"]["name"] for a in result["adds"]} & in_deck)
+
+
+def test_a_hallucinated_card_name_is_dropped(conn, rates, monkeypatch):
+    deck_id = commander_deck(conn, rates)
+    real = advisor.upgrades(conn, deck_id, rates, limit=3, use_llm=False)["adds"][0]["card"]["name"]
+    cut_card = advisor.upgrades(conn, deck_id, rates, limit=3, use_llm=False)["cuts"][0]["card"][
+        "name"
+    ]
+
+    def fake_ask(prompt, **kwargs):
+        return (
+            {
+                "adds": [
+                    {"name": "Totally Invented Card", "why": "it is not real"},
+                    {"name": real, "why": "fits the deck"},
+                ],
+                "cuts": [{"name": cut_card, "why": "too expensive"}],
+                "summary": "A lands deck.",
+            },
+            {"used": True, "model": "qwen3:8b", "ms": 12, "error": None},
+        )
+
+    monkeypatch.setenv("ADVISOR_LLM", "1")
+    monkeypatch.setattr(llm, "ask_json", fake_ask)
+    result = advisor.upgrades(conn, deck_id, rates, limit=3, use_llm=True)
+    assert result["llm"]["used"] is True
+    assert [a["card"]["name"] for a in result["adds"]] == [real]
+    assert result["dropped"] == ["Totally Invented Card"]
+    assert result["cuts"][0]["card"]["name"] == cut_card
+    assert result["plan"] == "A lands deck."
+
+
+def test_model_failure_falls_back_to_heuristics(conn, rates, monkeypatch):
+    deck_id = commander_deck(conn, rates)
+    monkeypatch.setenv("ADVISOR_LLM", "1")
+    monkeypatch.setattr(
+        llm,
+        "ask_json",
+        lambda prompt, **kw: (
+            None,
+            {"used": False, "model": "qwen3:8b", "ms": 5, "error": "URLError: refused"},
+        ),
+    )
+    result = advisor.upgrades(conn, deck_id, rates, limit=3, use_llm=True)
+    assert result["llm"]["used"] is False
+    assert result["llm"]["error"].startswith("URLError")
+    assert result["adds"], "the heuristic ordering must stand on its own"
+
+
+def test_build_commander_stays_inside_the_commander_identity(conn, rates):
+    commander_deck(conn, rates)  # same cards owned, separate deck
+    result = advisor.build(
+        conn, rates, theme="lands", format_key="commander", colours="GU", use_llm=False
+    )
+    assert result["commander"]["name"] == "Tatyova, Benthic Druid"
+    total = sum(item["quantity"] for item in result["deck"]) + 1
+    assert result["counts"]["total"] == total
+    assert total <= 100
+    for item in result["deck"]:
+        assert all(ch in "GU" for ch in (item["card"]["color_identity"] or ""))
+        assert item["quantity"] == 1, "Commander is singleton"
+        assert item["card"]["loose_quantity"] >= 1 or "Land" in (item["card"]["type_line"] or "")
+    # A thin collection must be reported honestly, not padded with cards he does not own.
+    assert (
+        result["shortfall"]["nonland"] > 0 or result["shortfall"]["lands"] > 0 or result["complete"]
+    )
+
+
+def test_build_pauper_only_uses_commons(conn, rates):
+    for name in (
+        "Lightning Bolt",
+        "Counterspell",
+        "Ponder",
+        "Llanowar Elves",
+        "Rampant Growth",
+        "Cultivate",
+        "Brainstorm",
+        "Forest",
+        "Island",
+    ):
+        collection.add(conn, card_id=card_id(conn, name), quantity=4)
+    result = advisor.build(conn, rates, theme=None or "", format_key="pauper", use_llm=False)
+    assert result["format"] == "pauper"
+    for item in result["deck"]:
+        assert item["card"]["rarity"] == "common", item["card"]["name"]
+        legalities = item["card"].get("legalities") or {}
+        assert legalities.get("pauper") in ("legal", "restricted")
+
+
+def test_purchases_exclude_owned_and_price_in_aud(conn, rates):
+    deck_id = commander_deck(conn, rates)
+    result = advisor.purchases(conn, deck_id, rates, limit=10)
+    owned = {
+        r[0]
+        for r in conn.execute(
+            "SELECT DISTINCT c.oracle_id FROM collection_entries e JOIN cards c ON c.id = e.card_id"
+        )
+    }
+    for item in result["items"]:
+        assert item["card"]["oracle_id"] not in owned
+        assert item["price_aud"] is None or isinstance(item["price_aud"], (int, float))
+    assert result["total_aud"] == round(sum(i["price_aud"] or 0 for i in result["items"]), 2)
+
+
+def test_advisory_endpoints(client, conn, rates, monkeypatch):
+    deck_id = commander_deck(conn, rates)
+    monkeypatch.setattr(
+        llm,
+        "health",
+        lambda timeout=4: {"enabled": False, "reachable": False, "model": "qwen3:8b", "url": "x"},
+    )
+    status = client.get("/api/v1/advisor/status").json()
+    assert status["llm"]["reachable"] is False
+    assert status["game_changers"]["count"] == 59
+
+    bracket = client.get(f"/api/v1/advisor/decks/{deck_id}/bracket").json()
+    assert bracket["bracket"] == 2 and bracket["is_commander"] is True
+
+    summary = client.get(f"/api/v1/advisor/decks/{deck_id}/summary").json()
+    assert summary["land_copies"] == 3
+
+    upgrades = client.get(
+        f"/api/v1/advisor/decks/{deck_id}/upgrades", params={"llm_off": True}
+    ).json()
+    assert upgrades["llm"]["used"] is False
+
+    built = client.post(
+        "/api/v1/advisor/build",
+        json={"theme": "lands", "format": "commander", "colours": "GU", "llm_off": True},
+    ).json()
+    assert built["format"] == "commander"
+
+    assert client.get("/api/v1/advisor/decks/999/bracket").status_code == 404
+    assert (
+        client.post("/api/v1/advisor/build", json={"theme": "xyz", "format": "modern"}).status_code
+        == 400
+    )
+
+
+def test_llm_health_reports_unreachable_rather_than_raising(monkeypatch):
+    monkeypatch.setenv("ADVISOR_LLM", "1")
+    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("OLLAMA_TIMEOUT", "2")
+    health = llm.health(timeout=1)
+    assert health["reachable"] is False and health["error"]
+
+    payload, meta = llm.ask_json("anything")
+    assert payload is None and meta["used"] is False and meta["error"]

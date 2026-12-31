@@ -19,7 +19,7 @@ export default function DecksPage() {
   const totalValue = priced.reduce((n, d) => n + d.value.aud, 0);
   const conflictItems = conflicts.data ? conflicts.data.items : [];
   return html`<div class="stack">
-    <div class="row between"><h1>Decks</h1><button class="btn primary" onClick=${() => setShowNew(true)}>${icons.plus()} New deck</button></div>
+    <div class="row between"><h1>Decks</h1><div class="row" style="gap:6px"><a class="btn" href="#/build">Build from cards</a><button class="btn primary" onClick=${() => setShowNew(true)}>${icons.plus()} New deck</button></div></div>
     ${priced.length ? html`<div class="stats">
       <div class="card stat"><div class="k">Value of your decks</div><div class="v">${fmt.aud(totalValue)}</div><div class="small muted">${priced.length} active deck${priced.length === 1 ? "" : "s"}</div></div>
       <div class="card stat"><div class="k">Average per deck</div><div class="v">${fmt.aud(totalValue / priced.length)}</div><div class="small muted">non-foil prices</div></div>

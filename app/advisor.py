@@ -1,0 +1,598 @@
+"""Deck advice built on the collection.
+
+Three jobs:
+
+* ``upgrades()``   — what to add and what to cut in a deck that exists
+* ``build()``      — a decklist from cards Brendan already owns, around a theme
+* ``purchases()``  — what to buy to upgrade, priced in AUD
+
+The division of labour is deliberate. Card legality, ownership, colour identity, quantities and
+prices come from the database and from ``rules``/``brackets``. The local model is only asked to
+rank the candidates this code already vetted and to explain the choice in a sentence; its answer is
+matched back against real card names, and anything it invents is discarded (``dropped`` in the
+response). If the model is unreachable the deterministic ordering stands on its own and the response
+says ``llm.used: false``.
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from typing import Any
+
+from app import brackets, catalogue, decks, llm, rules, suggest
+from app.pricing.fx import Rates
+
+LAND_TARGET = {"commander": 37, "paupercommander": 37}
+CURVE_BUCKETS = ("0", "1", "2", "3", "4", "5", "6", "7+")
+BUILD_FORMATS = ("standard", "pauper", "commander")
+
+# Share of the non-land slots each job should get. Rough on purpose: a starting skeleton, not a rule.
+CATEGORY_TARGETS = {
+    "commander": {
+        "creatures": 0.46,
+        "ramp": 0.10,
+        "draw": 0.09,
+        "removal": 0.11,
+        "wipes": 0.03,
+        "counters": 0.03,
+        "tutor": 0.02,
+        "other": 0.16,
+    },
+    "default": {
+        "creatures": 0.50,
+        "ramp": 0.06,
+        "draw": 0.10,
+        "removal": 0.14,
+        "wipes": 0.02,
+        "counters": 0.04,
+        "tutor": 0.00,
+        "other": 0.14,
+    },
+}
+
+
+def _bucket(cmc: float | None) -> str:
+    value = cmc or 0
+    return "7+" if value >= 7 else str(int(value))
+
+
+def _identity(*values: str | None) -> str:
+    joined = "".join(v or "" for v in values)
+    return "".join(ch for ch in "WUBRG" if ch in joined.upper())
+
+
+def summary(conn: sqlite3.Connection, deck_id: int, rates: Rates) -> dict[str, Any]:
+    """What is actually in the deck: counts, curve, colour spread and job coverage."""
+    deck = decks.get(conn, deck_id, rates, with_validation=False)
+    if deck is None:
+        raise LookupError("no such deck")
+    cards = [c for role in ("commander", "companion", "main") for c in deck["cards"][role]]
+    lands = [c for c in cards if "Land" in (c["type_line"] or "")]
+    nonlands = [c for c in cards if c not in lands]
+    copies = sum(c["quantity"] for c in cards)
+    nonland_copies = sum(c["quantity"] for c in nonlands)
+
+    curve = {b: 0 for b in CURVE_BUCKETS}
+    categories: dict[str, int] = {}
+    colours = {"W": 0, "U": 0, "B": 0, "R": 0, "G": 0}
+    for card in nonlands:
+        curve[_bucket(card.get("cmc"))] += card["quantity"]
+        categories[suggest.categorise(card)] = (
+            categories.get(suggest.categorise(card), 0) + card["quantity"]
+        )
+        for letter in card.get("colors") or "":
+            if letter in colours:
+                colours[letter] += card["quantity"]
+    land_copies = sum(c["quantity"] for c in lands)
+    avg_cmc = (
+        round(sum((c.get("cmc") or 0) * c["quantity"] for c in nonlands) / nonland_copies, 2)
+        if nonland_copies
+        else 0.0
+    )
+    return {
+        "deck_id": deck_id,
+        "name": deck["name"],
+        "format": deck["format"],
+        "format_name": deck.get("format_name"),
+        "description": deck.get("description") or "",
+        "copies": copies,
+        "nonland_copies": nonland_copies,
+        "land_copies": land_copies,
+        "avg_cmc": avg_cmc,
+        "curve": curve,
+        "categories": categories,
+        "colours": colours,
+        "commander": [c["name"] for c in deck["cards"]["commander"]],
+        "commander_id": deck["cards"]["commander"][0]["id"] if deck["cards"]["commander"] else None,
+        "colour_identity": _identity(
+            deck["cards"]["commander"][0]["color_identity"] if deck["cards"]["commander"] else None,
+            *(c["color_identity"] for c in nonlands[:40]),
+        )
+        if deck["format"] in ("commander", "paupercommander")
+        else _identity(*(c["color_identity"] for c in nonlands[:40])),
+        "value_aud": deck["value"]["aud"],
+    }
+
+
+def _cut_candidates(cards: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """Non-land cards that look most disposable: expensive, unfocused, or over-represented jobs."""
+    scored: list[tuple[float, dict[str, Any], list[str]]] = []
+    for card in cards:
+        if "Land" in (card["type_line"] or ""):
+            continue
+        category = suggest.categorise(card)
+        cmc = card.get("cmc") or 0
+        score, why = 0.0, []
+        if category == "other":
+            score += 3.0
+            why.append("no clear job")
+        if cmc >= 6:
+            score += 2.0 + (cmc - 6)
+            why.append(f"{cmc:g} mana")
+        elif cmc >= 4:
+            score += 1.0
+            why.append(f"{cmc:g} mana")
+        if not (card.get("oracle_text") or "").strip():
+            score += 1.5
+            why.append("vanilla")
+        rank = card.get("edhrec_rank")
+        if rank:
+            score += min(3.0, rank / 2000.0)
+            why.append(f"EDHREC {rank}")
+        scored.append((score, card, why))
+    scored.sort(key=lambda s: (-s[0], s[1]["name"]))
+    return [
+        {
+            "card": suggest._trim(card),
+            "score": round(score, 2),
+            "why": "; ".join(why) or "low impact",
+        }
+        for score, card, why in scored[:limit]
+    ]
+
+
+def _card_line(card: dict[str, Any]) -> str:
+    text = re.sub(r"\s+", " ", (card.get("oracle_text") or ""))[:180]
+    return f"- {card['name']} ({card.get('mana_cost') or 'no cost'}, {card.get('type_line') or ''}): {text}"
+
+
+def _match(name: str, pool: list[dict[str, Any]]) -> dict[str, Any] | None:
+    target = (name or "").strip().lower()
+    for item in pool:
+        if item["card"]["name"].lower() == target:
+            return item
+    return None
+
+
+def upgrades(
+    conn: sqlite3.Connection, deck_id: int, rates: Rates, *, limit: int = 6, use_llm: bool = True
+) -> dict[str, Any]:
+    """Adds and cuts for an existing deck, from cards already owned."""
+    info = summary(conn, deck_id, rates)
+    pool = suggest.suggest(
+        conn,
+        rates,
+        commander_id=info["commander_id"],
+        color_identity=info["colour_identity"],
+        # No theme filter here: the description is prose, and suggest() treats a theme as a hard
+        # filter that would silently empty the pool. The description still goes to the prompt.
+        theme=None,
+        format_key=info["format"],
+        exclude_deck_id=deck_id,
+        limit=40,
+    )
+    adds = pool["candidates"]
+    deck = decks.get(conn, deck_id, rates, with_validation=False) or {
+        "cards": {"commander": [], "companion": [], "main": []}
+    }
+    all_cards = [c for role in ("commander", "companion", "main") for c in deck["cards"][role]]
+    cuts = _cut_candidates(all_cards, 8)
+
+    result: dict[str, Any] = {
+        "deck": {
+            "id": deck_id,
+            "name": info["name"],
+            "format": info["format"],
+            "format_name": info["format_name"],
+        },
+        "summary": info,
+        "adds": [
+            {"card": a["card"], "category": a["category"], "why": a["why"]} for a in adds[:limit]
+        ],
+        "cuts": [{"card": c["card"], "why": c["why"]} for c in cuts[:limit]],
+        "considered": pool["considered"],
+        "llm": {"used": False, "model": None, "ms": None, "error": None},
+        "dropped": [],
+        "note": "Owned cards only, loose copies only. Nothing here changes the deck until you add it.",
+    }
+    if not use_llm:
+        return result
+
+    prompt = _upgrade_prompt(info, adds[:14], cuts[:8], limit)
+    parsed, meta = llm.ask_json(prompt, system=_SYSTEM, num_predict=900)
+    result["llm"] = {
+        "used": meta["used"],
+        "model": meta["model"],
+        "ms": meta["ms"],
+        "error": meta["error"],
+    }
+    if not parsed:
+        return result
+
+    picked_adds, dropped = [], []
+    for item in parsed.get("adds") or []:
+        name = item.get("name") if isinstance(item, dict) else item
+        match = _match(str(name or ""), adds)
+        if match is None:
+            if name:
+                dropped.append(str(name))
+            continue
+        picked_adds.append(
+            {
+                "card": match["card"],
+                "category": match["category"],
+                "why": (item.get("why") if isinstance(item, dict) else None) or match["why"],
+            }
+        )
+    cut_pool = [{"card": c["card"], "why": c["why"]} for c in cuts]
+    picked_cuts = []
+    for item in parsed.get("cuts") or []:
+        name = item.get("name") if isinstance(item, dict) else item
+        match = _match(str(name or ""), cut_pool)
+        if match is None:
+            if name:
+                dropped.append(str(name))
+            continue
+        picked_cuts.append(
+            {
+                "card": match["card"],
+                "why": (item.get("why") if isinstance(item, dict) else None) or match["why"],
+            }
+        )
+
+    if picked_adds:
+        result["adds"] = picked_adds
+    if picked_cuts:
+        result["cuts"] = picked_cuts
+    if parsed.get("summary"):
+        result["plan"] = str(parsed["summary"])[:600]
+    result["dropped"] = dropped
+    return result
+
+
+_SYSTEM = (
+    "You are a Magic: The Gathering deck adviser for a Commander and 60-card player. "
+    "You may only recommend cards from the candidate lists given to you, by exact name. "
+    "Answer with JSON only."
+)
+
+
+def _upgrade_prompt(
+    info: dict[str, Any], adds: list[dict[str, Any]], cuts: list[dict[str, Any]], limit: int
+) -> str:
+    curve = ", ".join(f"{k}:{v}" for k, v in info["curve"].items() if v)
+    jobs = ", ".join(
+        f"{k} x{v}" for k, v in sorted(info["categories"].items(), key=lambda x: -x[1])
+    )
+    about = f" ({info['description']})" if info["description"] else ""
+    return f"""A {info["format_name"]} deck called "{info["name"]}"{about}.
+Commander: {", ".join(info["commander"]) or "none"}. Colour identity: {info["colour_identity"] or "colourless"}.
+{info["nonland_copies"]} non-land cards plus {info["land_copies"]} lands. Average mana value {info["avg_cmc"]}.
+Mana curve (non-land): {curve}.
+Jobs in the deck: {jobs}.
+
+Candidate cards Brendan already owns, legal in the format and inside the colour identity:
+{chr(10).join(_card_line(a["card"]) for a in adds)}
+
+Cards that could be cut:
+{chr(10).join("- " + c["card"]["name"] + " (" + (c["card"].get("type_line") or "") + "): " + c["why"] for c in cuts)}
+
+Choose the {max(1, limit)} best additions and the same number of cuts. Prefer fixing the deck's
+weakest jobs and its mana curve. Reply as JSON:
+{{"adds": [{{"name": "<exact name from the candidate list>", "why": "<one sentence>"}}],
+  "cuts": [{{"name": "<exact name from the cut list>", "why": "<one sentence>"}}],
+  "summary": "<two sentences on what this deck wants>"}}"""
+
+
+def _owned_oracle_ids(conn: sqlite3.Connection) -> set[str]:
+    rows = conn.execute(
+        "SELECT DISTINCT c.oracle_id FROM collection_entries e JOIN cards c ON c.id = e.card_id "
+        "WHERE c.oracle_id IS NOT NULL"
+    ).fetchall()
+    return {r[0] for r in rows}
+
+
+def purchases(
+    conn: sqlite3.Connection, deck_id: int, rates: Rates, *, limit: int = 15
+) -> dict[str, Any]:
+    """Cards to buy for a deck: legal, in colour, not owned, cheapest-first among the strongest."""
+    info = summary(conn, deck_id, rates)
+    fmt = rules.FORMATS.get(info["format"])
+    if fmt is None:
+        raise ValueError(f"unknown format {info['format']}")
+    owned = _owned_oracle_ids(conn)
+    deck_oracles = {
+        r[0]
+        for r in conn.execute(
+            "SELECT DISTINCT c.oracle_id FROM deck_cards dc JOIN cards c ON c.id = dc.card_id "
+            "WHERE dc.deck_id = ?",
+            (deck_id,),
+        ).fetchall()
+        if r[0]
+    }
+    where = [
+        "c.paper = 1",
+        "json_extract(c.legalities, ?) IN ('legal','restricted')",
+        "c.oracle_id NOT IN (SELECT oracle_id FROM suggestion_excludes)",
+    ]
+    params: list[Any] = [f"$.{info['format']}"]
+    identity = (
+        info["colour_identity"] if fmt.colour_identity or info["format"] == "commander" else ""
+    )
+    for letter in "WUBRG":
+        if letter not in identity:
+            where.append(f"instr(c.color_identity, '{letter}') = 0")
+    if fmt.rarity_limit:
+        where.append("c.rarity = ?")
+        params.append(fmt.rarity_limit)
+    rows = conn.execute(
+        "SELECT c.*, s.name AS set_name FROM cards c JOIN sets s ON s.code = c.set_code "
+        f"WHERE {' AND '.join(where)} AND c.is_canonical = 1 ORDER BY c.edhrec_rank IS NULL, c.edhrec_rank LIMIT 400",
+        params,
+    ).fetchall()
+
+    # Weight towards the deck's weakest jobs so the shopping list is not just "the best cards".
+    targets = _category_quotas(info["format"], info["nonland_copies"])
+    shortfall = {k: max(0.0, targets.get(k, 0) - info["categories"].get(k, 0)) for k in targets}
+    scored: list[tuple[float, dict[str, Any], str]] = []
+    for r in rows:
+        card = catalogue.card_view(r, rates)
+        if card["oracle_id"] in owned or card["oracle_id"] in deck_oracles:
+            continue
+        category = suggest.categorise(card)
+        score = shortfall.get(category, 0) * 2.0
+        rank = card.get("edhrec_rank")
+        if rank:
+            score += max(0.0, 6.0 - rank / 3000.0)
+        gc = brackets.GAME_CHANGERS.get(card["oracle_id"] or "")
+        if gc:
+            score -= 6.0  # buying Game Changers changes the bracket; never a casual "upgrade"
+        reason = []
+        if category in shortfall and shortfall[category] >= 2:
+            reason.append(f"the deck is short on {category}")
+        if rank:
+            reason.append(f"EDHREC {rank}")
+        if gc:
+            reason.append(f"Game Changer ({gc['category']}) — raises the bracket")
+        scored.append((score, card, "; ".join(reason)))
+    scored.sort(key=lambda s: (-s[0], s[1].get("name") or ""))
+    picks = scored[:limit]
+    total_aud = round(sum((c.get("price") or {}).get("aud") or 0 for _, c, _ in picks), 2)
+    return {
+        "deck": {
+            "id": deck_id,
+            "name": info["name"],
+            "format": info["format"],
+            "format_name": info["format_name"],
+        },
+        "items": [
+            {
+                "card": suggest._trim(card),
+                "category": suggest.categorise(card),
+                "why": why or "strong for the format",
+                "price_aud": (card.get("price") or {}).get("aud"),
+            }
+            for _, card, why in picks
+        ],
+        "total_aud": total_aud,
+        "searched": len(rows),
+        "note": "Unpriced cards show no price; the total only adds what has one.",
+    }
+
+
+def _category_quotas(format_key: str, nonland_copies: int) -> dict[str, float]:
+    key = "commander" if format_key in ("commander", "paupercommander") else "default"
+    base = CATEGORY_TARGETS[key]
+    return {k: v * max(nonland_copies, 1) for k, v in base.items()}
+
+
+def _pool_for_build(
+    conn: sqlite3.Connection,
+    rates: Rates,
+    *,
+    theme: str | None,
+    format_key: str,
+    commander_id: str | None,
+    colour_identity: str,
+) -> list[dict[str, Any]]:
+    return suggest.suggest(
+        conn,
+        rates,
+        commander_id=commander_id,
+        color_identity=colour_identity,
+        theme=theme or None,
+        format_key=format_key,
+        limit=400,
+    )["candidates"]
+
+
+def _pick_commander(
+    conn: sqlite3.Connection, rates: Rates, *, theme: str | None, colour_identity: str
+) -> dict[str, Any] | None:
+    """Best owned legendary creature for the theme — lowest EDHREC rank wins."""
+    rows = conn.execute(
+        "SELECT c.*, s.name AS set_name, SUM(e.quantity) AS owned_quantity FROM collection_entries e "
+        "CROSS JOIN cards c ON c.id = e.card_id JOIN sets s ON s.code = c.set_code "
+        "WHERE c.type_line LIKE '%Legendary%Creature%' "
+        "AND json_extract(c.legalities, '$.commander') IN ('legal','restricted') "
+        "AND c.oracle_id NOT IN (SELECT oracle_id FROM suggestion_excludes) "
+        "GROUP BY c.oracle_id ORDER BY c.edhrec_rank IS NULL, c.edhrec_rank LIMIT 200",
+        (),
+    ).fetchall()
+    tokens = suggest._tokens(theme) if theme else set()
+    best, best_score = None, -1.0
+    for r in rows:
+        card = catalogue.card_view(r, rates)
+        identity = _identity(card.get("color_identity"))
+        if colour_identity and any(ch not in colour_identity for ch in identity):
+            continue
+        score = 0.0
+        if tokens:
+            hits = (
+                suggest._tokens(
+                    f"{card['name']} {card.get('type_line') or ''} {card.get('oracle_text') or ''}"
+                )
+                & tokens
+            )
+            score += 10.0 * len(hits)
+        rank = card.get("edhrec_rank")
+        if rank:
+            score += max(0.0, 6.0 - rank / 2500.0)
+        if score > best_score:
+            best, best_score = card, score
+    return best
+
+
+def build(
+    conn: sqlite3.Connection,
+    rates: Rates,
+    *,
+    theme: str,
+    format_key: str,
+    colours: str | None = None,
+    commander_id: str | None = None,
+    use_llm: bool = True,
+) -> dict[str, Any]:
+    """A decklist from owned loose cards, around a theme, legal in the chosen format."""
+    if format_key not in BUILD_FORMATS:
+        raise ValueError(f"build supports {', '.join(BUILD_FORMATS)}")
+    fmt = rules.FORMATS[format_key]
+    identity = _identity(colours)
+    commander = None
+    if format_key == "commander":
+        if commander_id:
+            commander = catalogue.get_card(conn, commander_id)
+            if commander is None:
+                raise ValueError("no such commander")
+        else:
+            commander = _pick_commander(conn, rates, theme=theme, colour_identity=identity)
+            if commander is None:
+                raise ValueError(
+                    "no owned legendary creature fits that theme — name one, or widen the colours"
+                )
+        assert commander is not None  # both branches above raise otherwise
+        identity = _identity(commander.get("color_identity"))
+
+    need = 100 if format_key == "commander" else fmt.min_main
+    land_target = LAND_TARGET.get(format_key, 24)
+    nonland_need = need - land_target - (1 if commander else 0)
+
+    pool = _pool_for_build(
+        conn,
+        rates,
+        theme=theme,
+        format_key=format_key,
+        commander_id=commander["id"] if commander else None,
+        colour_identity=identity,
+    )
+    lands = [p for p in pool if "Land" in (p["card"].get("type_line") or "")]
+    spells = [p for p in pool if "Land" not in (p["card"].get("type_line") or "")]
+
+    quotas = _category_quotas(format_key, nonland_need)
+    taken: list[dict[str, Any]] = []
+    counts: dict[str, int] = {}
+    seen_oracles: set[str] = set()
+    max_copies = fmt.max_copies
+
+    def take(item: dict[str, Any], quantity: int) -> None:
+        card = item["card"]
+        category = item["category"]
+        taken.append({"card": card, "quantity": quantity, "category": category, "why": item["why"]})
+        counts[category] = counts.get(category, 0) + quantity
+        seen_oracles.add(card["oracle_id"])
+
+    # First pass: fill each job up to its quota, best-scored first.
+    for category, quota in sorted(quotas.items(), key=lambda kv: -kv[1]):
+        for item in spells:
+            if counts.get(category, 0) >= quota:
+                break
+            if item["category"] != category or item["card"]["oracle_id"] in seen_oracles:
+                continue
+            copies = (
+                1 if fmt.singleton else min(max_copies, item["card"].get("loose_quantity") or 1)
+            )
+            room = int(quota - counts.get(category, 0))
+            take(item, max(1, min(copies, room)))
+        if sum(counts.values()) >= nonland_need:
+            break
+
+    # Second pass: any legal spell, best-scored first, until the non-land slots are full.
+    for item in spells:
+        if sum(counts.values()) >= nonland_need:
+            break
+        if item["card"]["oracle_id"] in seen_oracles:
+            continue
+        copies = 1 if fmt.singleton else min(max_copies, item["card"].get("loose_quantity") or 1)
+        take(item, max(1, min(copies, nonland_need - sum(counts.values()))))
+
+    # Lands last, out of the pool, else the shortfall is reported as basic lands to pull from the box.
+    land_taken = 0
+    for item in lands:
+        if land_taken >= land_target:
+            break
+        if item["card"]["oracle_id"] in seen_oracles:
+            continue
+        take(item, 1)
+        land_taken += 1
+    basics_needed = max(0, land_target - land_taken)
+
+    total = sum(t["quantity"] for t in taken) + (1 if commander else 0)
+    shortfall = {
+        "nonland": max(0, nonland_need - sum(counts.values())),
+        "lands": basics_needed,
+    }
+    result: dict[str, Any] = {
+        "theme": theme,
+        "format": format_key,
+        "format_name": fmt.name,
+        "colour_identity": identity,
+        "commander": commander,
+        "deck": taken,
+        "counts": {
+            "total": total,
+            "nonland": sum(counts.values()),
+            "lands": land_taken,
+            "jobs": counts,
+        },
+        "need": {"total": need, "nonland": nonland_need, "lands": land_target},
+        "shortfall": shortfall,
+        "complete": total == need and not shortfall["nonland"],
+        "pool": {"considered": len(pool), "spells": len(spells), "lands": len(lands)},
+        "llm": {"used": False, "model": None, "ms": None, "error": None},
+        "note": (
+            "Built only from loose copies you own. Basic lands are assumed to be in your box and are "
+            "reported as a count, not added."
+        ),
+    }
+    if not use_llm:
+        return result
+
+    prompt = f"""Theme: {theme}. Format: {fmt.name}. Colour identity: {identity or "colourless"}.
+Commander: {commander["name"] if commander else "none"}.
+The build: {", ".join(f"{t['quantity']}x {t['card']['name']}" for t in taken[:60])}.
+Jobs: {", ".join(f"{k} {v}" for k, v in counts.items())}. Lands so far: {land_taken}.
+
+Give the deck a name and a two-sentence plan. Reply as JSON:
+{{"name": "<deck name, max 5 words>", "plan": "<two sentences>"}}"""
+    parsed, meta = llm.ask_json(prompt, system=_SYSTEM, num_predict=300)
+    result["llm"] = {
+        "used": meta["used"],
+        "model": meta["model"],
+        "ms": meta["ms"],
+        "error": meta["error"],
+    }
+    if parsed and parsed.get("name"):
+        result["suggested_name"] = str(parsed["name"])[:60]
+        result["suggested_plan"] = str(parsed.get("plan") or "")[:400]
+    return result

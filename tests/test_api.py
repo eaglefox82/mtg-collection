@@ -213,6 +213,7 @@ def test_suggestion_exclusion_endpoints(client, conn):
     assert removed["excluded"] is False
     assert client.get("/api/v1/suggestions/exclude").json()["items"] == []
 
+
 def test_deletions_endpoint(client, conn):
     from tests.conftest import card_id as cid
 

@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.routing import Route
 
 from app import db, scheduler
-from app.api import cards, collection, decks, scan, system
+from app.api import advisor, cards, collection, decks, scan, system
 from app.auth import AccessVerifier
 from app.catalogue import NameIndex
 from app.config import Settings, load_settings
@@ -104,6 +104,7 @@ def create_app(settings: Settings | None = None, *, run_scheduler: bool = True) 
     app.include_router(cards.router)
     app.include_router(collection.router)
     app.include_router(decks.router)
+    app.include_router(advisor.router)
     app.include_router(scan.router)
 
     @app.get("/healthz", include_in_schema=False)
