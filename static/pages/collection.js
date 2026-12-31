@@ -6,13 +6,15 @@ const TYPES = ["Creature", "Instant", "Sorcery", "Artifact", "Enchantment", "Pla
 
 export default function CollectionPage({ route }) {
   const initial = route.query || {};
-  const [filters, setFilters] = useState({ q: initial.q || "", set: initial.set || "", identity: initial.identity || "", type: initial.type || "", rarity: initial.rarity || "", finish: "", condition: "", tag: initial.tag || "", format: "", availability: initial.availability || "" });
+  const [filters, setFilters] = useState({ q: initial.q || "", set: initial.set || "", identity: initial.identity || "", type: initial.type || "", rarity: initial.rarity || "", finish: "", condition: "", tag: initial.tag || "", format: "", availability: initial.availability || "", folder: initial.folder || "" });
+  const [tick, setTick] = useState(0);
   const [sort, setSort] = useState(initial.sort || prefs.get("collectionSort", "name"));
   const [view, setView] = useState(prefs.get("collectionView", "list"));
   const [page, setPage] = useState(1);
   const [items, setItems] = useState([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const refresh = () => setTick((t) => t + 1);
   const [showFilters, setShowFilters] = useState(false);
   const [usedInfo, setUsedInfo] = useState(null);
   const summary = useAsync(() => api.get("/api/v1/collection/summary", { group_by: "finish" }), []);
@@ -30,7 +32,7 @@ export default function CollectionPage({ route }) {
       setItems((xs) => (page === 1 ? r.items : [...xs, ...r.items])); setTotal(r.total);
     }).catch((e) => toast(e.message, "danger")).finally(() => alive && setLoading(false));
     return () => { alive = false; };
-  }, [filters, sort, page]);
+  }, [filters, sort, page, tick]);
 
   const activeFilters = Object.entries(filters).filter(([k, v]) => k !== "q" && v).length;
   const set = (k, v) => setFilters((f) => ({ ...f, [k]: v }));
@@ -41,6 +43,23 @@ export default function CollectionPage({ route }) {
     if (!used) return loose ? "Loose" : null;
     if (!loose) return `Used: ${decksOf(e).join(", ")}`;
     return `${loose} loose, ${used} used`;
+  };
+  const toggleFolder = async (ev, e) => {
+    ev.preventDefault(); ev.stopPropagation();
+    try {
+      await api.patch(`/api/v1/collection/${e.id}`, { in_folder: !e.in_folder });
+      toast(e.in_folder ? "Taken out of the folder" : "Marked as in a folder", "ok");
+      refresh();
+    } catch (err) { toast(err.message, "danger"); }
+  };
+  const sellOne = async (ev, e) => {
+    ev.preventDefault(); ev.stopPropagation();
+    if (!confirm(`Record 1 × ${e.card.name} as sold? It leaves the collection.`)) return;
+    try {
+      const r = await api.post(`/api/v1/collection/${e.id}/sell`, { quantity: 1 });
+      toast(r.deleted ? "Last copy sold — row removed" : "Sold 1 copy", "ok");
+      refresh();
+    } catch (err) { toast(err.message, "danger"); }
   };
   const availChip = (e) => {
     const label = availLabel(e);
@@ -69,9 +88,12 @@ export default function CollectionPage({ route }) {
         <${CardImage} card=${e.card} class="thumb" />
         <div>
           <div class="title">${e.card.name}</div>
-          <div class="sub"><${SetBadge} card=${e.card} /><span>${e.card.set_name}</span><span class="chip">${e.condition}</span><${FinishChip} finish=${e.finish} />${availChip(e)}${e.language !== "en" ? html`<span class="chip">${e.language}</span>` : null}${e.tags.map((t) => html`<span class="chip accent">${t}</span>`)}</div>
+          <div class="sub"><${SetBadge} card=${e.card} /><span>${e.card.set_name}</span><span class="chip">${e.condition}</span><${FinishChip} finish=${e.finish} />${availChip(e)}<button type="button" class="chip ${e.in_folder ? "ok" : ""}" title=${e.in_folder ? "In a folder — tap to take out" : "Mark as in a folder"}
+              onClick=${(ev) => toggleFolder(ev, e)}>${e.in_folder ? "📁 folder" : "＋ folder"}</button>${e.language !== "en" ? html`<span class="chip">${e.language}</span>` : null}${e.tags.map((t) => html`<span class="chip accent">${t}</span>`)}</div>
         </div>
-        <div class="meta"><div class="v">${e.quantity} ×</div><div>${fmt.aud(e.unit_price.aud)}</div></div>
+        <div class="meta"><div class="v">${e.quantity} ×</div><div>${fmt.aud(e.unit_price.aud)}</div>
+          <button type="button" class="btn sm ghost" title="Record one copy as sold and remove it from the collection" onClick=${(ev) => sellOne(ev, e)}>Sold</button>
+        </div>
       </a>`)}
     </div>` : html`<div class="cardgrid">
       ${items.map((e) => html`<a key=${e.id} href="#/cards/${e.card.id}"><${CardImage} card=${e.card} size="normal" /><span class="qty">${e.quantity}</span><div class="cap">${e.card.name}${e.used_quantity ? html`<div class="small muted">${e.used_quantity} in ${decksOf(e).length} deck${decksOf(e).length === 1 ? "" : "s"}</div>` : null}</div></a>`)}
@@ -90,6 +112,7 @@ export default function CollectionPage({ route }) {
           <div><label class="field">Condition</label><select class="input" value=${filters.condition} onChange=${(e) => set("condition", e.target.value)}><option value="">Any</option>${CONDITIONS.map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select></div>
           <div><label class="field">Tag</label><select class="input" value=${filters.tag} onChange=${(e) => set("tag", e.target.value)}><option value="">Any</option>${(tags.data ? tags.data.items : []).map((t) => html`<option value=${t.name}>${t.name} (${t.entries})</option>`)}</select></div>
           <div><label class="field">Availability</label><select class="input" value=${filters.availability} onChange=${(e) => set("availability", e.target.value)}><option value="">Any</option><option value="loose">Loose (not in a deck)</option><option value="used">Used (in a deck)</option></select></div>
+          <div><label class="field">Location</label><select class="input" value=${filters.folder} onChange=${(e) => set("folder", e.target.value)}><option value="">Anywhere</option><option value="folder">In a folder</option><option value="unsorted">Not in a folder</option></select></div>
           <div><label class="field">Legal in</label><select class="input" value=${filters.format} onChange=${(e) => set("format", e.target.value)}><option value="">Any format</option>${["standard", "pioneer", "modern", "legacy", "vintage", "pauper", "commander"].map((f) => html`<option value=${f}>${f}</option>`)}</select></div>
         </div>
         <div>
@@ -98,7 +121,7 @@ export default function CollectionPage({ route }) {
             <button type="button" class="btn sm ghost" onClick=${() => set("identity", "")}>${filters.identity ? "clear" : "any"}</button></div>
           <div class="small muted" style="margin-top:4px">Select the colours a deck can use; colourless cards always match.</div>
         </div>
-        <div class="row between"><button class="btn ghost" onClick=${() => setFilters({ q: filters.q, set: "", identity: "", type: "", rarity: "", finish: "", condition: "", tag: "", format: "", availability: "" })}>Reset</button><button class="btn primary" onClick=${() => setShowFilters(false)}>Done</button></div>
+        <div class="row between"><button class="btn ghost" onClick=${() => setFilters({ q: filters.q, set: "", identity: "", type: "", rarity: "", finish: "", condition: "", tag: "", format: "", availability: "", folder: "" })}>Reset</button><button class="btn primary" onClick=${() => setShowFilters(false)}>Done</button></div>
       </div>
     </${Sheet}>
 

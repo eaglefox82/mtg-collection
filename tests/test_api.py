@@ -168,3 +168,25 @@ def test_deck_card_quantity_can_be_reduced(client, conn):
 
     # Reducing a card that is not in the deck is harmless.
     assert put(-1, "add").json()["counts"]["main"] == 0
+
+
+def test_folder_and_sell_endpoints(client, conn):
+    from tests.conftest import card_id as cid
+
+    bolt = cid(conn, "Lightning Bolt", "m10")
+    entry = client.post("/api/v1/collection", json={"card_id": bolt, "quantity": 2}).json()
+    assert entry["in_folder"] is False
+
+    patched = client.patch(f"/api/v1/collection/{entry['id']}", json={"in_folder": True}).json()
+    assert patched["in_folder"] is True
+
+    in_folder = client.get("/api/v1/collection", params={"folder": "folder"}).json()
+    not_in = client.get("/api/v1/collection", params={"folder": "unsorted"}).json()
+    assert in_folder["total"] == 1 and not_in["total"] == 0
+
+    sold = client.post(f"/api/v1/collection/{entry['id']}/sell", json={"quantity": 1}).json()
+    assert sold["quantity"] == 1 and sold["sold_quantity"] == 1
+
+    gone = client.post(f"/api/v1/collection/{entry['id']}/sell", json={"quantity": 1}).json()
+    assert gone == {"sold": 1, "deleted": True}
+    assert client.get("/api/v1/collection").json()["total"] == 0

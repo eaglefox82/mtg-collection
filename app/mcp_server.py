@@ -238,6 +238,7 @@ def build_mcp_server(
         min_cmc: float | None = None,
         max_cmc: float | None = None,
         availability: str | None = None,
+        in_folder: bool | None = None,
         sort: str = "name",
         limit: int = 50,
         offset: int = 0,
@@ -250,8 +251,9 @@ def build_mcp_server(
         one of name, value, price, edhrec, added, released, cmc — price ranks by the per-copy
         AUD price, value by quantity times that price. offset is rounded down to a multiple of
         limit. availability is any (default), loose (owned copies not in an active deck) or
-        used (copies in an active deck); a card with both matches both. used_quantity,
-        loose_quantity and used_in (deck names) are per card, shared by every printing.
+        used (copies in an active deck); a card with both matches both. in_folder true/false
+        filters by whether the copy is filed in a folder. used_quantity, loose_quantity and
+        used_in (deck names) are per card, shared by every printing.
         """
 
         def go(conn: sqlite3.Connection, rates: Rates) -> dict[str, Any]:
@@ -269,6 +271,7 @@ def build_mcp_server(
                 legal_in=format,
                 tag=tag,
                 availability=availability,
+                in_folder=in_folder,
                 cmc_min=min_cmc,
                 cmc_max=max_cmc,
                 sort=sort,
@@ -290,6 +293,7 @@ def build_mcp_server(
                         "condition": e["condition"],
                         "language": e["language"],
                         "tags": e["tags"],
+                        "in_folder": e["in_folder"],
                         "value_aud": e["value"]["aud"],
                         "value_usd": e["value"]["usd"],
                     }

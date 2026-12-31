@@ -111,3 +111,54 @@ def test_sort_by_aud_price(conn):
     # An unknown sort still falls back to name order rather than erroring.
     rows, _ = collection.list_entries(conn, sort="nonsense", per_page=10)
     assert [r["name"] for r in rows] == sorted(r["name"] for r in rows)
+
+
+def test_folder_flag_is_filterable(conn, rates):
+    """Folder filing is a flag on the copy: settable at add time, toggleable, and filterable."""
+    from app.availability import usage as usage_of
+
+    bolt = card_id(conn, "Lightning Bolt", "m10")
+    counter = card_id(conn, "Counterspell")
+    filed = collection.add(conn, card_id=bolt, quantity=1, in_folder=True)
+    loose = collection.add(conn, card_id=counter, quantity=1)
+    assert bool(filed["in_folder"]) is True and bool(loose["in_folder"]) is False
+
+    view = collection.entry_view(
+        collection.get_entry(conn, filed["id"]),
+        rates,
+        usage_of(conn, [filed["oracle_id"]])[filed["oracle_id"]],
+    )
+    assert view["in_folder"] is True and view["sold_quantity"] == 0
+
+    rows, total = collection.list_entries(conn, in_folder=True)
+    assert total == 1 and rows[0]["card_id"] == bolt
+    rows, total = collection.list_entries(conn, in_folder=False)
+    assert total == 1 and rows[0]["card_id"] == counter
+
+    collection.update(conn, filed["id"], in_folder=False)
+    _, total = collection.list_entries(conn, in_folder=True)
+    assert total == 0
+
+
+def test_selling_copies_removes_them_and_records_the_sale(conn, rates):
+    bolt = card_id(conn, "Lightning Bolt", "m10")
+    row = collection.add(conn, card_id=bolt, quantity=3)
+
+    after = collection.sell(conn, row["id"], 1)
+    assert after is not None and after["quantity"] == 2
+    assert after["sold_quantity"] == 1 and after["sold_at"]
+
+    after = collection.sell(conn, row["id"], 1)
+    assert after["quantity"] == 1 and after["sold_quantity"] == 2
+
+    # Selling the last copy removes the row entirely.
+    assert collection.sell(conn, row["id"], 1) is None
+    assert collection.get_entry(conn, row["id"]) is None
+    assert collection.list_entries(conn)[1] == 0
+
+
+def test_selling_more_than_owned_sells_what_is_left(conn):
+    bolt = card_id(conn, "Lightning Bolt", "m10")
+    row = collection.add(conn, card_id=bolt, quantity=2)
+    assert collection.sell(conn, row["id"], 99) is None
+    assert collection.get_entry(conn, row["id"]) is None

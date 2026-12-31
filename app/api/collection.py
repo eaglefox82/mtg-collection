@@ -26,6 +26,7 @@ class EntryCreate(BaseModel):
     quantity: int = Field(1, ge=1, le=10000)
     notes: str | None = None
     tags: list[str] | None = None
+    in_folder: bool = False
 
 
 class EntryUpdate(BaseModel):
@@ -35,6 +36,11 @@ class EntryUpdate(BaseModel):
     language: str | None = None
     notes: str | None = None
     tags: list[str] | None = None
+    in_folder: bool | None = None
+
+
+class SaleRequest(BaseModel):
+    quantity: int = Field(1, ge=1, le=10000)
 
 
 @router.get("/collection")
@@ -51,6 +57,7 @@ def list_entries(
     tag: str | None = None,
     format: str | None = None,  # noqa: A002
     availability: str | None = None,
+    folder: str | None = None,
     cmc_min: float | None = None,
     cmc_max: float | None = None,
     sort: str = "name",
@@ -79,6 +86,7 @@ def list_entries(
         tag=tag,
         legal_in=format,
         availability=availability,
+        in_folder={"folder": True, "unsorted": False}.get((folder or "").lower()),
         cmc_min=cmc_min,
         cmc_max=cmc_max,
         sort=sort,
@@ -200,6 +208,25 @@ def patch_entry(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if row is None:
         return {"deleted": True}
+    return collection.entry_view(
+        row, rates, availability_usage(conn, [row["oracle_id"]]).get(row["oracle_id"])
+    )
+
+
+@router.post("/collection/{entry_id}/sell")
+def sell_entry(
+    entry_id: int,
+    body: SaleRequest,
+    conn: sqlite3.Connection = Depends(get_conn),
+    rates: Rates = Depends(get_rates),
+    _: Identity = Depends(get_user),
+):
+    """Record copies as sold: they leave the collection; the rest of the row stays."""
+    if collection.get_entry(conn, entry_id) is None:
+        raise HTTPException(status_code=404, detail="No such entry")
+    row = collection.sell(conn, entry_id, body.quantity)
+    if row is None:
+        return {"sold": body.quantity, "deleted": True}
     return collection.entry_view(
         row, rates, availability_usage(conn, [row["oracle_id"]]).get(row["oracle_id"])
     )

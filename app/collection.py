@@ -76,6 +76,9 @@ def entry_view(
         "language": r["language"],
         "quantity": r["quantity"],
         "owned_quantity": int(slot.get("owned", 0)) if usage is not None else None,
+        "in_folder": bool(r.get("in_folder")),
+        "sold_at": r.get("sold_at"),
+        "sold_quantity": int(r.get("sold_quantity") or 0),
         "used_quantity": int(slot.get("used", 0)),
         "loose_quantity": int(slot.get("loose", 0)),
         "used_in": list(slot.get("used_in") or []),
@@ -118,6 +121,7 @@ def add(
     tags: list[str] | None = None,
     source: str = "manual",
     added_by: str | None = None,
+    in_folder: bool = False,
 ) -> sqlite3.Row:
     """Add copies. Merges into the matching row and returns it."""
     _validate(finish, condition, quantity)
@@ -143,8 +147,20 @@ def add(
         else:
             cur = conn.execute(
                 "INSERT INTO collection_entries (card_id, finish, condition, language, quantity, notes, "
-                "source, added_by, added_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (card_id, finish, condition, language, quantity, notes, source, added_by, now, now),
+                "source, added_by, added_at, updated_at, in_folder) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    card_id,
+                    finish,
+                    condition,
+                    language,
+                    quantity,
+                    notes,
+                    source,
+                    added_by,
+                    now,
+                    now,
+                    int(in_folder),
+                ),
             )
             entry_id = int(cur.lastrowid)
         if tags:
@@ -164,6 +180,7 @@ def update(
     language: str | None = None,
     notes: str | None = None,
     tags: list[str] | None = None,
+    in_folder: bool | None = None,
 ) -> sqlite3.Row | None:
     """Update an entry. Quantity 0 deletes it. Returns the (possibly merged) row or None."""
     current = get_entry(conn, entry_id)
@@ -195,7 +212,7 @@ def update(
         else:
             conn.execute(
                 "UPDATE collection_entries SET quantity = ?, finish = ?, condition = ?, language = ?, "
-                "notes = ?, updated_at = ? WHERE id = ?",
+                "notes = ?, updated_at = ?, in_folder = ? WHERE id = ?",
                 (
                     new_quantity,
                     new_finish,
@@ -203,6 +220,7 @@ def update(
                     new_language,
                     current["notes"] if notes is None else notes,
                     now,
+                    current["in_folder"] if in_folder is None else int(in_folder),
                     entry_id,
                 ),
             )
@@ -216,6 +234,34 @@ def remove(conn: sqlite3.Connection, entry_id: int) -> bool:
         cur = conn.execute("DELETE FROM collection_entries WHERE id = ?", (entry_id,))
         _prune_tags(conn)
     return cur.rowcount > 0
+
+
+def sell(conn: sqlite3.Connection, entry_id: int, quantity: int = 1) -> sqlite3.Row | None:
+    """Remove copies as *sold* (not a correction): decrements the row and stamps the sale.
+
+    Returns the surviving row, or None when the last copy has gone and the row was deleted.
+    Sale history survives on the row for whatever copies are left; a fully sold row is gone
+    and the audit trail lives in the issue/log that recorded the sale.
+    """
+    current = get_entry(conn, entry_id)
+    if current is None:
+        return None
+    if quantity < 1:
+        raise CollectionError("quantity to sell must be at least 1")
+    sellable = min(quantity, current["quantity"])
+    now = db.now_iso()
+    left = current["quantity"] - sellable
+    with db.transaction(conn):
+        if left == 0:
+            conn.execute("DELETE FROM collection_entries WHERE id = ?", (entry_id,))
+            _prune_tags(conn)
+            return None
+        conn.execute(
+            "UPDATE collection_entries SET quantity = ?, updated_at = ?, sold_at = ?, "
+            "sold_quantity = COALESCE(sold_quantity, 0) + ? WHERE id = ?",
+            (left, now, now, sellable, entry_id),
+        )
+    return get_entry(conn, entry_id)
 
 
 def _set_tags(conn: sqlite3.Connection, entry_id: int, tags: list[str], replace: bool) -> None:
@@ -257,6 +303,7 @@ def list_entries(
     tag: str | None = None,
     legal_in: str | None = None,
     availability: str | None = None,
+    in_folder: bool | None = None,
     cmc_min: float | None = None,
     cmc_max: float | None = None,
     sort: str = "name",
@@ -302,6 +349,9 @@ def list_entries(
     if legal_in:
         where.append("instr(c.legal_formats, ?) > 0")
         params.append(f" {legal_in} ")
+    if in_folder is not None:
+        where.append("e.in_folder = ?")
+        params.append(int(in_folder))
     try:
         clause = availability_clause(availability)
     except ValueError as exc:
