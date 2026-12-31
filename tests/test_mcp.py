@@ -321,3 +321,68 @@ def test_mcp_http_round_trip(app):
         )
         assert r.status_code == 200, r.text
         assert json.loads(r.json()["result"]["content"][0]["text"]) == {"items": []}
+
+
+@pytest.mark.anyio
+async def test_write_tools_add_edit_and_filter_copies(app, conn):
+    """Claude can add owned copies, edit them (printing, condition, language, location) and
+    filter by location — without a human at the web UI."""
+    async with Client(app.state.mcp_server) as mcp:
+        added = (
+            await mcp.call_tool(
+                "add_owned_cards",
+                {
+                    "cards": [
+                        {
+                            "card": "Sol Ring",
+                            "quantity": 2,
+                            "location": "folder",
+                            "condition": "LP",
+                        },
+                        {
+                            "card": "Lightning Bolt",
+                            "set_code": "m10",
+                            "collector_number": "146",
+                            "quantity": 1,
+                        },
+                    ]
+                },
+            )
+        ).structured_content
+        assert len(added["added"]) == 2 and not added["failed"]
+        sol_id = added["added"][0]["id"]
+        bolt_id = added["added"][1]["id"]
+        assert added["added"][0]["location"] == "folder"
+
+        edited = (
+            await mcp.call_tool(
+                "update_owned_copy",
+                {"entry_id": sol_id, "condition": "NM", "language": "ja", "location": "binder"},
+            )
+        ).structured_content
+        assert (edited["condition"], edited["language"], edited["location"]) == (
+            "NM",
+            "ja",
+            "binder",
+        )
+
+        moved = (
+            await mcp.call_tool(
+                "update_owned_copy",
+                {"entry_id": bolt_id, "set_code": "clb", "collector_number": "187"},
+            )
+        ).structured_content
+        assert moved["card"]["set_code"] == "clb" and moved["quantity"] == 1
+
+        by_location = (
+            await mcp.call_tool("search_collection", {"location": "binder"})
+        ).structured_content
+        assert by_location["total"] == 1
+        assert by_location["items"][0]["name"] == "Sol Ring"
+        assert by_location["items"][0]["location"] == "binder"
+
+        unset = (await mcp.call_tool("search_collection", {"location": "none"})).structured_content
+        assert unset["total"] == 1  # the moved Lightning Bolt has no location
+
+        bad = await mcp.call_tool("update_owned_copy", {"entry_id": sol_id, "location": "shoebox"})
+        assert bad.is_error is True

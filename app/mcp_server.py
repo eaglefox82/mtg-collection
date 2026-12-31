@@ -44,6 +44,9 @@ INSTRUCTIONS = """This server exposes one person's paper Magic: The Gathering co
   conversion at the stored exchange rate. They refresh once a day.
 - Decks are saved in the same database and appear in the web app immediately. Ownership
   matches on the card, not the printing: any owned printing satisfies a deck slot.
+- Changing the collection: import_collection (a CSV, preview by default), add_owned_cards
+  (one or many copies), update_owned_copy (printing, quantity, finish, condition, language,
+  location, notes, tags) and set_suggestion_exclusion. location is '' or folder/binder/box/trade.
 - used_quantity, loose_quantity and used_in (the decks using it) are live per card. Used
   counts copies in all non-archived decks in commander, companion, main and sideboard;
   maybeboards do not count. availability filters search_collection to loose or used cards,
@@ -392,6 +395,108 @@ def build_mcp_server(
                 out["applied"] = csv_import.apply(conn, rows, fmt, added_by="mcp")
                 out["dry_run"] = False
             return out
+
+        return await run(go)
+
+    @server.tool(annotations=WRITE)
+    async def add_owned_cards(cards: list[dict[str, Any]]) -> dict[str, Any]:
+        """Add owned copies to the collection. Each item: {card, quantity, finish, condition,
+        language, location, tags, notes}. `card` is a card id, or a name, or set_code plus
+        collector_number; a name resolves to the printing already owned when there is one.
+        finish is nonfoil/foil/etched, condition NM/LP/MP/HP/DMG, location is '' or
+        folder/binder/box/trade. Quantities merge into an existing row with the same card,
+        finish, condition and language. Returns what was added.
+        """
+
+        def go(conn: sqlite3.Connection, rates: Rates) -> dict[str, Any]:
+            added, failed = [], []
+            for item in cards:
+                ref = str(item.get("card") or item.get("card_id") or item.get("name") or "").strip()
+                set_code = (item.get("set_code") or "").strip().lower() or None
+                number = (item.get("collector_number") or item.get("number") or "").strip() or None
+                try:
+                    if set_code and number:
+                        row = catalogue.by_set_and_number(conn, set_code, str(number))
+                        if row is None:
+                            raise ToolError(f"No printing {set_code} {number}")
+                    elif ref:
+                        row = _resolve_card(conn, ref, index, prefer_owned=True)
+                    else:
+                        raise ToolError("each item needs card, or set_code and collector_number")
+                    entry = collection.add(
+                        conn,
+                        card_id=row["id"],
+                        finish=item.get("finish") or "nonfoil",
+                        condition=item.get("condition") or "NM",
+                        language=item.get("language"),
+                        quantity=int(item.get("quantity") or 1),
+                        notes=item.get("notes"),
+                        tags=item.get("tags") or None,
+                        source="mcp",
+                        location=item.get("location") or "",
+                    )
+                except (ToolError, collection.CollectionError) as exc:
+                    failed.append({"item": item, "error": str(exc)})
+                    continue
+                usage = availability_usage(conn, [entry["oracle_id"]])
+                added.append(collection.entry_view(entry, rates, usage.get(entry["oracle_id"])))
+            return {"added": added, "failed": failed}
+
+        return await run(go)
+
+    @server.tool(annotations=WRITE)
+    async def update_owned_copy(
+        entry_id: int,
+        set_code: str | None = None,
+        collector_number: str | None = None,
+        quantity: int | None = None,
+        finish: str | None = None,
+        condition: str | None = None,
+        language: str | None = None,
+        location: str | None = None,
+        notes: str | None = None,
+        tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Edit one owned row: which printing, quantity, finish, condition, language, location
+        ('' clears it, or folder/binder/box/trade), notes and tags. Only the arguments you pass
+        change, except tags, which replace the whole set when given. Changing printing merges
+        into an existing row for that printing when one is already there. Find entry_id with
+        search_collection.
+        """
+
+        def go(conn: sqlite3.Connection, rates: Rates) -> dict[str, Any]:
+            target_id = entry_id  # closure-local: never rebind the parameter inside go()
+            if collection.get_entry(conn, target_id) is None:
+                raise ToolError(f"No collection entry {target_id}")
+            if set_code or collector_number:
+                if not (set_code and collector_number):
+                    raise ToolError("give both set_code and collector_number to change printing")
+                target = catalogue.by_set_and_number(conn, set_code.lower(), collector_number)
+                if target is None:
+                    raise ToolError(f"No printing {set_code} {collector_number}")
+                try:
+                    row = collection.change_printing(conn, target_id, target["id"])
+                except collection.CollectionError as exc:
+                    raise ToolError(str(exc)) from exc
+                target_id = int(row["id"]) if row else target_id
+            try:
+                row = collection.update(
+                    conn,
+                    target_id,
+                    quantity=quantity,
+                    finish=finish,
+                    condition=condition,
+                    language=language,
+                    location=location,
+                    notes=notes,
+                    tags=tags,
+                )
+            except collection.CollectionError as exc:
+                raise ToolError(str(exc)) from exc
+            if row is None:
+                return {"deleted": True, "entry_id": target_id}
+            usage = availability_usage(conn, [row["oracle_id"]])
+            return collection.entry_view(row, rates, usage.get(row["oracle_id"]))
 
         return await run(go)
 
